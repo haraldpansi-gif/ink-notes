@@ -253,6 +253,12 @@ impl OcrCache {
             .is_some_and(|e| e.fingerprint == fingerprint)
     }
 
+    /// Is `page_id` up to date and was text recognized on it? "Index now" tries pages again
+    /// that came back empty, the background index does not (Issue #66).
+    pub fn has_text_for(&self, page_id: u64, fingerprint: u64) -> bool {
+        self.is_up_to_date(page_id, fingerprint) && self.page_text(page_id).is_some()
+    }
+
     /// Aktualisiert den Eintrag einer Seite. Leere Seiten (Fingerprint 0) werden entfernt.
     pub fn set_page(&mut self, page_id: u64, fingerprint: u64, text: String) {
         let key = page_id.to_string();
@@ -1281,10 +1287,8 @@ fn ocr_worker_loop(
                         None => match storage::load_page(&nb_dir, page_id) {
                             Ok(data) => {
                                 let fp = page_data_handwriting_fingerprint(&data.strokes);
-                                if cache.is_up_to_date(page_id, fp) {
-                                    if cache.page_text(page_id).is_some() {
-                                        total_indexed += 1;
-                                    }
+                                if cache.has_text_for(page_id, fp) {
+                                    total_indexed += 1;
                                     continue;
                                 }
                                 let strokes: Vec<Stroke> = data
@@ -1299,10 +1303,8 @@ fn ocr_worker_loop(
                         },
                     };
 
-                    if cache.is_up_to_date(page_id, fingerprint) {
-                        if cache.page_text(page_id).is_some() {
-                            total_indexed += 1;
-                        }
+                    if cache.has_text_for(page_id, fingerprint) {
+                        total_indexed += 1;
                         continue;
                     }
                     if fingerprint == 0 {
@@ -1485,6 +1487,22 @@ mod tests {
         let fp2 = page_handwriting_fingerprint(&[s1, s2]);
         assert_ne!(fp1, fp2);
         assert!(!loaded.is_up_to_date(1, fp2));
+    }
+
+    #[test]
+    fn test_index_now_retries_pages_that_came_back_empty() {
+        // Issue #66: a page read as empty stays empty for the background index, but
+        // "Index now" tries it again
+        let s1 = make_pen_stroke(1, &[(10.0, 10.0), (50.0, 50.0)]);
+        let fp = page_handwriting_fingerprint(std::slice::from_ref(&s1));
+        let mut cache = OcrCache::default();
+        cache.set_page(1, fp, "  ".to_string());
+        assert!(cache.is_up_to_date(1, fp));
+        assert!(!cache.has_text_for(1, fp));
+        cache.set_page(1, fp, "Hallo".to_string());
+        assert!(cache.has_text_for(1, fp));
+        let s2 = make_pen_stroke(2, &[(60.0, 10.0), (90.0, 50.0)]);
+        assert!(!cache.has_text_for(1, page_handwriting_fingerprint(&[s1, s2])));
     }
 
     /// The real recognition model from `INK_OCR_MODEL_DIR` (default
