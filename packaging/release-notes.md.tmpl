@@ -3,6 +3,7 @@
 Notebook app for pen, touch and mouse on Linux (tested on Zorin OS 18 / Ubuntu 24.04).
 
 ### Highlights:
+- **Outer scrollbar, OCR indexing feedback & toast layout (#65, #66)**: Placed the page scrollbar on the outer screen edge with the toolbar shifted inward so scrolling no longer hits toolbar buttons (#65), fixed handwriting indexing reporting and 8-px line padding so already-indexed pages and errors are reported clearly (#66), and prevented notification toasts from collapsing into a narrow vertical column
 - **Touchpad scrolling, text paste & ink-only eraser (#62, #63, #64)**: Fixed touchpad scrolling being blocked on multi-page notebooks by an egui 0.37 background-layer change (#64), fixed newly opened text boxes staying narrow when pasting text (#62), and added an ink-only eraser mode (✏) that erases handwriting, shapes and highlighter while keeping typed text underneath untouched (#63)
 - **Tidy 3-tab ☰ menu**: Reorganized the sidebar's ☰ menu into three clean tabs (**Page**, **Paper**, **App**) with evenly aligned controls and a fixed footer showing save status and updates
 - **Toolbar height after view mode fixed**: Leaving view-only mode (👁) now reliably restores the toolbar to its full height instead of staying stuck at the collapsed view-mode height

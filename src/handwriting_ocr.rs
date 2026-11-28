@@ -480,7 +480,8 @@ pub fn rasterize_line(strokes: &[&Stroke], target_height: u32) -> Option<(u32, V
     let mut scale = inner_h / content_h;
 
     let raw_w = (content_w * scale).ceil() as u32 + 2 * RASTER_PADDING;
-    let width = raw_w.clamp(target_height, MAX_LINE_WIDTH);
+    // Auf Vielfaches von 8 aufrunden (Standard-Padding für PP-OCRv5 Conv/Pool-Schichten)
+    let width = (raw_w.clamp(target_height, MAX_LINE_WIDTH).div_ceil(8) * 8).min(MAX_LINE_WIDTH);
     if raw_w > MAX_LINE_WIDTH {
         scale = (MAX_LINE_WIDTH - 2 * RASTER_PADDING) as f32 / content_w;
     }
@@ -857,7 +858,11 @@ pub enum OcrEvent {
     /// Eine Seite wurde im Hintergrund indexiert.
     PageIndexed { page_id: u64 },
     /// Komplettes Notizbuch wurde fertig indexiert.
-    NotebookIndexed { recognized_pages: usize },
+    NotebookIndexed {
+        newly_indexed: usize,
+        total_indexed: usize,
+        error: Option<String>,
+    },
     /// Auswahl wurde erfolgreich in Text umgewandelt.
     SelectionConverted {
         stroke_ids: Vec<u64>,
@@ -896,7 +901,9 @@ enum WorkerReply {
         total: usize,
     },
     IndexingDone {
-        recognized_pages: usize,
+        newly_indexed: usize,
+        total_indexed: usize,
+        error: Option<String>,
     },
     PageIndexed {
         page_id: u64,
@@ -1144,14 +1151,22 @@ impl OcrController {
                     };
                     changed = true;
                 }
-                WorkerReply::IndexingDone { recognized_pages } => {
+                WorkerReply::IndexingDone {
+                    newly_indexed,
+                    total_indexed,
+                    error,
+                } => {
                     self.status = OcrStatus::Ready {
                         indexing: false,
                         indexed_pages: 0,
                         total_pages: 0,
                     };
                     changed = true;
-                    events.push(OcrEvent::NotebookIndexed { recognized_pages });
+                    events.push(OcrEvent::NotebookIndexed {
+                        newly_indexed,
+                        total_indexed,
+                        error,
+                    });
                 }
                 WorkerReply::PageIndexed { page_id } => {
                     events.push(OcrEvent::PageIndexed { page_id });
@@ -1230,17 +1245,26 @@ fn ocr_worker_loop(
                     continue;
                 }
                 if let Some(eng) = &engine {
-                    if let Ok(text) = eng.recognize_strokes(&strokes) {
-                        cache.set_page(page_id, fingerprint, text);
-                        let _ = cache.save(&nb_dir);
-                        let _ = reply_tx.send(WorkerReply::PageIndexed { page_id });
+                    match eng.recognize_strokes(&strokes) {
+                        Ok(text) => {
+                            cache.set_page(page_id, fingerprint, text);
+                            let _ = cache.save(&nb_dir);
+                            let _ = reply_tx.send(WorkerReply::PageIndexed { page_id });
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "[OCR] Hintergrund-Erkennung Seite {page_id} fehlgeschlagen: {err}"
+                            );
+                        }
                     }
                 }
             }
             WorkerCommand::IndexNotebook { nb_dir, pages } => {
                 let total = pages.len();
                 let mut cache = OcrCache::load(&nb_dir);
-                let mut recognized_pages = 0usize;
+                let mut newly_indexed = 0usize;
+                let mut total_indexed = 0usize;
+                let mut last_error: Option<String> = None;
                 let mut dirty = false;
 
                 for (idx, (page_id, maybe_strokes)) in pages.into_iter().enumerate() {
@@ -1258,6 +1282,9 @@ fn ocr_worker_loop(
                             Ok(data) => {
                                 let fp = page_data_handwriting_fingerprint(&data.strokes);
                                 if cache.is_up_to_date(page_id, fp) {
+                                    if cache.page_text(page_id).is_some() {
+                                        total_indexed += 1;
+                                    }
                                     continue;
                                 }
                                 let strokes: Vec<Stroke> = data
@@ -1273,6 +1300,9 @@ fn ocr_worker_loop(
                     };
 
                     if cache.is_up_to_date(page_id, fingerprint) {
+                        if cache.page_text(page_id).is_some() {
+                            total_indexed += 1;
+                        }
                         continue;
                     }
                     if fingerprint == 0 {
@@ -1281,21 +1311,36 @@ fn ocr_worker_loop(
                         continue;
                     }
                     if let Err(err) = ensure_engine(&mut engine) {
-                        let _ = reply_tx.send(WorkerReply::EngineError(err));
+                        let _ = reply_tx.send(WorkerReply::EngineError(err.clone()));
+                        last_error = Some(err);
                         break;
                     }
                     if let (Some(eng), Some(strokes)) = (&engine, strokes_owned) {
-                        if let Ok(text) = eng.recognize_strokes(&strokes) {
-                            cache.set_page(page_id, fingerprint, text);
-                            recognized_pages += 1;
-                            dirty = true;
+                        match eng.recognize_strokes(&strokes) {
+                            Ok(text) => {
+                                let has_text = !text.trim().is_empty();
+                                cache.set_page(page_id, fingerprint, text);
+                                if has_text {
+                                    newly_indexed += 1;
+                                    total_indexed += 1;
+                                }
+                                dirty = true;
+                            }
+                            Err(err) => {
+                                eprintln!("[OCR] Seite {page_id} fehlgeschlagen: {err}");
+                                last_error = Some(err);
+                            }
                         }
                     }
                 }
                 if dirty {
                     let _ = cache.save(&nb_dir);
                 }
-                let _ = reply_tx.send(WorkerReply::IndexingDone { recognized_pages });
+                let _ = reply_tx.send(WorkerReply::IndexingDone {
+                    newly_indexed,
+                    total_indexed,
+                    error: last_error,
+                });
             }
             WorkerCommand::ConvertSelection {
                 stroke_ids,

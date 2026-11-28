@@ -65,11 +65,28 @@ impl AppState {
         for event in ocr_events {
             match event {
                 crate::handwriting_ocr::OcrEvent::PageIndexed { .. } => {}
-                crate::handwriting_ocr::OcrEvent::NotebookIndexed { recognized_pages } => {
-                    self.ui_state.set_export_message(t!(
-                        "Handschrift-Index aktualisiert ({count} Seiten)",
-                        count = recognized_pages
-                    ));
+                crate::handwriting_ocr::OcrEvent::NotebookIndexed {
+                    newly_indexed,
+                    total_indexed,
+                    error,
+                } => {
+                    let msg = if let Some(err) = error.filter(|_| newly_indexed == 0) {
+                        t!("Handschrift-Erkennung fehlgeschlagen: {err}", err = err)
+                    } else if newly_indexed > 0 {
+                        t!(
+                            "Handschrift-Index aktualisiert ({new} neu, {total} Seiten indexiert)",
+                            new = newly_indexed,
+                            total = total_indexed
+                        )
+                    } else if total_indexed > 0 {
+                        t!(
+                            "Handschrift-Index bereits aktuell ({total} Seiten indexiert)",
+                            total = total_indexed
+                        )
+                    } else {
+                        t!("Keine Handschrift auf den Seiten erkannt").to_string()
+                    };
+                    self.ui_state.set_export_message(msg);
                     self.window.request_redraw();
                 }
                 crate::handwriting_ocr::OcrEvent::SelectionConverted {

@@ -84,6 +84,11 @@
   </branding>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.50.4" date="2026-11-28">
+      <description>
+        <p>Moved the page scrollbar to the outer screen edge beside the toolbar (#65), improved offline handwriting indexing status/error reporting and line padding (#66), and fixed toast banners collapsing to a narrow column.</p>
+      </description>
+    </release>
     <release version="0.50.3" date="2026-11-25">
       <description>
         <p>Fixed touchpad scrolling on multi-page notebooks (#64), fixed pasted text staying narrow inside newly opened text boxes (#62), and added an ink-only eraser mode that erases handwriting and shapes while leaving typed text untouched (#63).</p>

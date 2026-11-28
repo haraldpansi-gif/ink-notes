@@ -565,18 +565,19 @@ pub(super) fn page_separators(ctx: &egui::Context, state: &UiState, notebook: &N
 pub(super) fn scrollbar_layout(
     screen: egui::Rect,
     side: SidebarSide,
-    reserved: f32,
+    _reserved: f32,
     (top, bottom): (f32, f32),
     center: f32,
     visible: f32,
 ) -> (egui::Rect, egui::Rect) {
-    const WIDTH: f32 = 28.0;
+    const WIDTH: f32 = UiState::SCROLLBAR_WIDTH;
     const MARGIN: f32 = 12.0;
-    // Next to the toolbar, on its inner side: the writing hand rests on the opposite
-    // half of the screen and no longer touches the bar by accident (issue #58)
+    // Ganz außen am Bildschirmrand (auf derselben Seite wie die Werkzeugleiste, diese rückt
+    // dafür nach innen): so trifft man beim Scrollen am Rand nicht versehentlich die
+    // Werkzeugleiste (Issue #65) und die Schreibhand auf der Gegenseite stört weiterhin nicht (#58).
     let x = match side {
-        SidebarSide::Left => (screen.left() + reserved).min(screen.right() - WIDTH),
-        SidebarSide::Right => (screen.right() - reserved - WIDTH).max(screen.left()),
+        SidebarSide::Left => screen.left(),
+        SidebarSide::Right => (screen.right() - WIDTH).max(screen.left()),
     };
     let track = egui::Rect::from_min_size(
         egui::pos2(x, screen.top() + MARGIN),
@@ -676,15 +677,15 @@ pub(super) fn page_scrollbar(
     }
     if let Some(page) = stack.page_at(target) {
         let label_x = match state.sidebar_side {
-            SidebarSide::Left => track.right() + 8.0,
-            SidebarSide::Right => track.left() - 8.0,
+            SidebarSide::Left => state.toolbar_rect.map_or(track.right(), |r| r.max.x) + 8.0,
+            SidebarSide::Right => state.toolbar_rect.map_or(track.left(), |r| r.min.x) - 8.0,
         };
         let anchor = match state.sidebar_side {
             SidebarSide::Left => egui::Align2::LEFT_CENTER,
             SidebarSide::Right => egui::Align2::RIGHT_CENTER,
         };
         let painter = ctx.layer_painter(egui::LayerId::new(
-            egui::Order::Foreground,
+            egui::Order::Tooltip,
             egui::Id::unique("page_scrollbar_label"),
         ));
         let text = format!("{} / {}", page + 1, notebook.pages.len());

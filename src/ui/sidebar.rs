@@ -39,16 +39,23 @@ pub(super) fn render_sidebar(
     let mut more_btn_rect = None;
     let mut page_btn_rect = None;
 
-    // 1. Senkrechte Werkzeugleiste, seitlich oben angedockt. Bewusst nicht vertikal
-    //    zentriert: sonst würden alle Knöpfe springen, sobald sich die Höhe ändert.
+    // 1. Senkrechte Werkzeugleiste, seitlich oben angedockt. Bei durchgehender Ansicht mit ≥ 2
+    //    Seiten liegt die Bildlaufleiste ganz außen am Rand, und die Werkzeugleiste rückt um
+    //    SCROLLBAR_WIDTH nach innen (Issue #65).
+    let edge_inset = UiState::SIDEBAR_MARGIN
+        + if state.continuous_scroll && notebook.pages.len() >= 2 {
+            UiState::SCROLLBAR_WIDTH
+        } else {
+            0.0
+        };
     let (anchor, offset) = match state.sidebar_side {
         SidebarSide::Left => (
             egui::Align2::LEFT_TOP,
-            egui::vec2(UiState::SIDEBAR_MARGIN, UiState::SIDEBAR_MARGIN),
+            egui::vec2(edge_inset, UiState::SIDEBAR_MARGIN),
         ),
         SidebarSide::Right => (
             egui::Align2::RIGHT_TOP,
-            egui::vec2(-UiState::SIDEBAR_MARGIN, UiState::SIDEBAR_MARGIN),
+            egui::vec2(-edge_inset, UiState::SIDEBAR_MARGIN),
         ),
     };
     // Knopfgröße an die Fensterhöhe anpassen (40 px, schrittweise bis 28 px); reicht auch das nicht,

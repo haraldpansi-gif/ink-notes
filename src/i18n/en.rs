@@ -627,8 +627,20 @@ pub const EN: &[(&str, &str)] = &[
     ("Erkenne Handschrift …", "Recognizing handwriting …"),
     ("Handschrift in Text umgewandelt", "Handwriting converted to text"),
     (
-        "Handschrift-Index aktualisiert ({count} Seiten)",
-        "Handwriting index updated ({count} pages)",
+        "Handschrift-Index aktualisiert ({new} neu, {total} Seiten indexiert)",
+        "Handwriting index updated ({new} new, {total} pages indexed)",
+    ),
+    (
+        "Handschrift-Index bereits aktuell ({total} Seiten indexiert)",
+        "Handwriting index already up to date ({total} pages indexed)",
+    ),
+    (
+        "Handschrift-Erkennung fehlgeschlagen: {err}",
+        "Handwriting recognition failed: {err}",
+    ),
+    (
+        "Keine Handschrift auf den Seiten erkannt",
+        "No handwriting recognized on the pages",
     ),
     ("Handschrift-Sprachpaket ist nicht installiert", "Handwriting language pack is not installed"),
     ("Keine Handschrift-Striche ausgewählt", "No handwriting strokes selected"),

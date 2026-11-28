@@ -722,6 +722,8 @@ impl UiState {
     pub const SIDEBAR_BUTTON: f32 = 40.0;
     /// Abstand der Werkzeugleiste zum Fensterrand.
     pub const SIDEBAR_MARGIN: f32 = 10.0;
+    /// Breite der Bildlaufleiste am äußeren Bildschirmrand (Issue #65).
+    pub const SCROLLBAR_WIDTH: f32 = 28.0;
 
     /// Sets the eraser radius within the slider range (e.g. from the settings file).
     pub fn set_eraser_radius_mm(&mut self, mm: f32) {
@@ -851,12 +853,24 @@ impl UiState {
             .unwrap_or(24.0)
     }
 
-    /// Von der Werkzeugleiste belegte Breite (logische Punkte, inkl. Randabstand),
-    /// damit die Seite daneben zentriert werden kann.
+    /// Von der Werkzeugleiste (und ggf. der äußeren Bildlaufleiste) belegte Breite in logischen
+    /// Punkten, damit die Seite daneben zentriert werden kann.
     pub fn sidebar_reserved_width(&self) -> f32 {
-        self.toolbar_rect
-            .map(|r| r.width() + 2.0 * Self::SIDEBAR_MARGIN)
-            .unwrap_or(0.0)
+        let Some(r) = self.toolbar_rect else {
+            return 0.0;
+        };
+        if self.screen_rect.width() > 0.0 {
+            match self.sidebar_side {
+                SidebarSide::Left => {
+                    (r.max.x - self.screen_rect.min.x + Self::SIDEBAR_MARGIN).max(0.0)
+                }
+                SidebarSide::Right => {
+                    (self.screen_rect.max.x - r.min.x + Self::SIDEBAR_MARGIN).max(0.0)
+                }
+            }
+        } else {
+            r.width() + 2.0 * Self::SIDEBAR_MARGIN
+        }
     }
 
     pub fn new() -> Self {
@@ -1422,8 +1436,8 @@ mod tests {
 
     #[test]
     fn test_page_scrollbar_jumps_through_the_notebook() {
-        // Layout: thumb at the top at the start, at the bottom at the end, beside the
-        // toolbar and never on the opposite edge where the writing hand rests (issue #58)
+        // Layout: thumb at the top at the start, at the bottom at the end, at the outer edge
+        // on the toolbar's side (Issue #58, #65: outside the toolbar so scrolling does not hit it)
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 850.0));
         let (track, top) = scrollbar_layout(
             screen,
@@ -1433,7 +1447,7 @@ mod tests {
             0.0,
             1000.0,
         );
-        assert_eq!(track.left(), 64.0);
+        assert_eq!(track.left(), screen.left());
         assert_eq!(top.top(), track.top());
         assert!(top.height() >= 48.0);
         let (_, end) = scrollbar_layout(
@@ -1446,14 +1460,10 @@ mod tests {
         );
         assert_eq!(end.bottom(), track.bottom());
         let (right, _) = scrollbar_layout(screen, SidebarSide::Right, 64.0, (0.0, 1.0), 0.0, 1.0);
-        assert_eq!(right.right(), screen.right() - 64.0);
+        assert_eq!(right.right(), screen.right());
         assert!(right.left() > screen.center().x);
-        // Without a toolbar the bar sits on the toolbar's edge; it stays on screen even
-        // when the toolbar is wider than the window
         let (edge, _) = scrollbar_layout(screen, SidebarSide::Right, 0.0, (0.0, 1.0), 0.0, 1.0);
         assert_eq!(edge.right(), screen.right());
-        let (narrow, _) = scrollbar_layout(screen, SidebarSide::Left, 5000.0, (0.0, 1.0), 0.0, 1.0);
-        assert_eq!(narrow.right(), screen.right());
 
         // Notizbuch mit 80 Seiten, durchgehend, Ansicht auf Seite 1
         let mut notebook = Notebook::new();
@@ -1468,8 +1478,11 @@ mod tests {
         });
         let ctx = render_frames(&mut state, &notebook, 2);
         let updater = crate::updater::UpdaterController::new();
-        let x = state.sidebar_reserved_width() + 14.0;
-        assert!(x > 14.0, "the toolbar has been laid out");
+        let x = UiState::SCROLLBAR_WIDTH / 2.0;
+        assert!(
+            state.toolbar_rect.expect("toolbar").min.x >= UiState::SCROLLBAR_WIDTH,
+            "the toolbar sits inward of the scrollbar"
+        );
         let mut actions = Vec::new();
         // Griff greifen und bis ans untere Ende ziehen
         for (pos, pressed) in [
@@ -2832,5 +2845,64 @@ mod tests {
             .tab_bar_rect
             .expect("Tab-Leiste muss ab 2 offenen Tabs sichtbar sein");
         assert!(state.is_point_in_ui(rect.center().x, rect.center().y));
+    }
+
+    #[test]
+    fn test_scrollbar_is_outside_toolbar_on_multi_page_notebook() {
+        // Issue #65: Bei ≥ 2 Seiten liegt die Bildlaufleiste ganz außen am Bildschirmrand und
+        // die Werkzeugleiste direkt daneben nach innen versetzt.
+        let mut notebook = Notebook::new();
+        notebook.add_page(PageBackground::Grid5mm);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 850.0));
+
+        for side in [SidebarSide::Left, SidebarSide::Right] {
+            let mut state = UiState::new();
+            state.sidebar_side = side;
+            state.continuous_scroll = true;
+            state.page_view = Some(PageView {
+                origin: egui::pos2(100.0, 20.0),
+                scale: 0.25,
+            });
+            render_frames(&mut state, &notebook, 5);
+            let bar = state.toolbar_rect.expect("toolbar rect");
+            let (track, _) = scrollbar_layout(
+                screen,
+                side,
+                state.sidebar_reserved_width(),
+                (0.0, 6000.0),
+                1000.0,
+                3400.0,
+            );
+            match side {
+                SidebarSide::Left => {
+                    assert!(
+                        track.min.x <= 1.0 && bar.min.x >= track.max.x,
+                        "links: Scrollbar außen ({track:?}), Leiste innen ({bar:?})"
+                    );
+                }
+                SidebarSide::Right => {
+                    assert!(
+                        track.max.x >= screen.max.x - 1.0 && bar.max.x <= track.min.x,
+                        "rechts: Scrollbar außen ({track:?}), Leiste innen ({bar:?})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_toast_banner_does_not_collapse_narrow() {
+        // Issue #66: Ein Toast darf nicht auf wenige Zeichen Breite kollabieren.
+        let notebook = Notebook::new();
+        let mut state = UiState::new();
+        state.set_export_message("Handwriting index updated (2 new, 5 pages indexed)");
+        let ctx = render_frames(&mut state, &notebook, 3);
+        let rect = ctx
+            .memory(|m| m.area_rect(egui::Id::unique("export_toast_banner")))
+            .expect("toast rect");
+        assert!(
+            rect.width() > 220.0 && rect.height() < 80.0,
+            "Toast muss einzeilig/breit bleiben: {rect:?}"
+        );
     }
 }

@@ -632,10 +632,14 @@ pub(super) fn render_dialogs(
                 255
             };
 
+            let max_toast_w = (ctx.viewport_rect().width() - 80.0).max(240.0);
             egui::Area::new(egui::Id::unique("export_toast_banner"))
                 .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -35.0))
                 .order(egui::Order::Tooltip)
                 .show(ctx, |ui| {
+                    // egui::Area merkt sich die Breite des vorherigen Frames; ohne explizites
+                    // set_max_width würde ein längerer Toast schmal und hoch umbrechen.
+                    ui.set_max_width(max_toast_w);
                     egui::Frame::NONE
                         .fill(egui::Color32::from_rgba_unmultiplied(
                             20,
@@ -656,13 +660,16 @@ pub(super) fn render_dialogs(
                             color: egui::Color32::from_black_alpha(alpha.min(130)),
                         })
                         .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(format!("✔ {}", msg))
-                                    .color(egui::Color32::from_rgba_unmultiplied(
-                                        220, 255, 230, alpha,
-                                    ))
-                                    .size(13.0)
-                                    .strong(),
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("✔ {}", msg))
+                                        .color(egui::Color32::from_rgba_unmultiplied(
+                                            220, 255, 230, alpha,
+                                        ))
+                                        .size(13.0)
+                                        .strong(),
+                                )
+                                .extend(),
                             );
                         });
                 });
