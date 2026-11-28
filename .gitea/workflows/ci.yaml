@@ -53,6 +53,20 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
 
+      - name: Handwriting Recognition Model
+        # The tests with the real model (handwriting_ocr) only run when it is present
+        run: |
+          dir="${RUNNER_TEMP:-/tmp}/ocr-models"
+          mkdir -p "$dir"
+          base=https://gitea.pansi.eu/harald/ink-notes/releases/download/ocr-models-v1
+          curl -fsSL -o "$dir/latin_ppocrv5_rec.onnx" "$base/latin_ppocrv5_rec.onnx"
+          curl -fsSL -o "$dir/latin_ppocrv5_dict.txt" "$base/latin_ppocrv5_dict.txt"
+          (cd "$dir" && sha256sum -c) <<'EOF'
+          614ffc2d6d3902d360fad7f1b0dd455ee45e877069d14c4e51a99dc4ef144409  latin_ppocrv5_rec.onnx
+          3c0a8a79b612653c25f765271714f71281e4e955962c153e272b7b8c1d2b13ff  latin_ppocrv5_dict.txt
+          EOF
+          echo "INK_OCR_MODEL_DIR=$dir" >> "$GITHUB_ENV"
+
       - name: Tests
         run: cargo test
 

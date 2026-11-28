@@ -1487,14 +1487,27 @@ mod tests {
         assert!(!loaded.is_up_to_date(1, fp2));
     }
 
+    /// The real recognition model from `INK_OCR_MODEL_DIR` (default
+    /// `/tmp/ink-notes-ocr-models`); tests that need it pass without it.
+    fn real_model() -> Option<HandwritingOcrEngine> {
+        let dir = std::env::var_os("INK_OCR_MODEL_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp/ink-notes-ocr-models"));
+        if !is_model_installed_in(&dir) {
+            eprintln!("no OCR model in {}, skipped", dir.display());
+            return None;
+        }
+        Some(
+            HandwritingOcrEngine::load_from_dir(&dir)
+                .expect("PP-OCRv5 ONNX model must load with tract-onnx"),
+        )
+    }
+
     #[test]
     fn test_real_ppocrv5_model_if_present_in_tmp() {
-        let tmp_dir = Path::new("/tmp/ink-notes-ocr-models");
-        if !is_model_installed_in(tmp_dir) {
+        let Some(engine) = real_model() else {
             return;
-        }
-        let engine = HandwritingOcrEngine::load_from_dir(tmp_dir)
-            .expect("PP-OCRv5 ONNX model must load with tract-onnx");
+        };
         // Ein einfaches großes "H" aus 3 Strichen zeichnen
         let left = make_pen_stroke(1, &[(20.0, 20.0), (20.0, 120.0)]);
         let bar = make_pen_stroke(2, &[(20.0, 70.0), (70.0, 70.0)]);
@@ -1506,5 +1519,86 @@ mod tests {
             text.contains('H'),
             "erwartet 'H' im erkannten Text, erhalten: {text:?}"
         );
+    }
+
+    /// Strokes tracing the outlines of `text` set in the app's sans font, `em` page units tall.
+    fn outline_strokes(text: &str, origin: (f32, f32), em: f32, first_id: u64) -> Vec<Stroke> {
+        use ab_glyph::{Font, OutlineCurve};
+        let font = crate::text::TextFont::Sans.face();
+        let scale = em / font.units_per_em().unwrap_or(1000.0);
+        let mut strokes = Vec::new();
+        let mut x = origin.0;
+        let mut id = first_id;
+        for c in text.chars() {
+            let glyph = font.glyph_id(c);
+            if let Some(outline) = font.outline(glyph) {
+                let mut pts: Vec<(f32, f32)> = Vec::new();
+                let map = |p: glam::Vec2| (x + p.x * scale, origin.1 - p.y * scale);
+                let v = |p: &ab_glyph::Point| glam::Vec2::new(p.x, p.y);
+                let mut flush = |pts: &mut Vec<(f32, f32)>, strokes: &mut Vec<Stroke>| {
+                    if pts.len() > 1 {
+                        strokes.push(make_pen_stroke(id, pts));
+                        id += 1;
+                    }
+                    pts.clear();
+                };
+                for curve in &outline.curves {
+                    let (OutlineCurve::Line(a, _)
+                    | OutlineCurve::Quad(a, _, _)
+                    | OutlineCurve::Cubic(a, _, _, _)) = curve;
+                    let start = map(v(a));
+                    if pts
+                        .last()
+                        .is_none_or(|l| (l.0 - start.0).abs() + (l.1 - start.1).abs() > 0.5)
+                    {
+                        flush(&mut pts, &mut strokes);
+                        pts.push(start);
+                    }
+                    // Each curve as six straight pieces
+                    for k in 1..=6 {
+                        let t = k as f32 / 6.0;
+                        let p = match curve {
+                            OutlineCurve::Line(a, b) => v(a) + (v(b) - v(a)) * t,
+                            OutlineCurve::Quad(a, c, b) => {
+                                v(a) * ((1.0 - t) * (1.0 - t))
+                                    + v(c) * (2.0 * t * (1.0 - t))
+                                    + v(b) * (t * t)
+                            }
+                            OutlineCurve::Cubic(a, c1, c2, b) => {
+                                let u = 1.0 - t;
+                                v(a) * (u * u * u)
+                                    + v(c1) * (3.0 * u * u * t)
+                                    + v(c2) * (3.0 * u * t * t)
+                                    + v(b) * (t * t * t)
+                            }
+                        };
+                        pts.push(map(p));
+                    }
+                }
+                flush(&mut pts, &mut strokes);
+            }
+            x += font.h_advance_unscaled(glyph) * scale;
+        }
+        strokes
+    }
+
+    #[test]
+    fn test_real_model_reads_three_written_lines() {
+        // Pia's sample page from Issue #66, traced from the outlines of the app's font
+        let Some(engine) = real_model() else {
+            return;
+        };
+        let mut strokes = Vec::new();
+        for (i, line) in ["Hi, my name is Pia.", "How are you?", "What is going on?"]
+            .iter()
+            .enumerate()
+        {
+            let first_id = strokes.len() as u64 + 1;
+            let baseline = 700.0 + 140.0 * i as f32;
+            strokes.extend(outline_strokes(line, (200.0, baseline), 120.0, first_id));
+        }
+        assert_eq!(group_strokes_into_lines(&strokes).len(), 3);
+        let text = engine.recognize_strokes(&strokes).expect("inference");
+        assert_eq!(text, "Hi, my name is Pia.\nHow are you?\nWhat is going on?");
     }
 }
