@@ -84,6 +84,11 @@
   </branding>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.50.5" date="2026-11-28">
+      <description>
+        <p>"Index now" tries handwriting recognition again on pages that came back empty before, instead of skipping them until they change (#66).</p>
+      </description>
+    </release>
     <release version="0.50.4" date="2026-11-28">
       <description>
         <p>Moved the page scrollbar to the outer screen edge beside the toolbar (#65), improved offline handwriting indexing status/error reporting and line padding (#66), and fixed toast banners collapsing to a narrow column.</p>
