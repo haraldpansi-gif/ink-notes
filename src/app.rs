@@ -305,7 +305,11 @@ impl AppState {
                 }
             }
             WindowEvent::DroppedFile(path) => {
-                if crate::import::is_importable_path(&path) {
+                if crate::file_picker::is_pdf_path(&path) && !self.notebook.is_endless() {
+                    // Into this notebook or as a new one? The dialog asks
+                    self.ui_state.close_overlays();
+                    self.ui_state.dropped_pdf = Some(path);
+                } else if crate::import::is_importable_path(&path) {
                     self.ui_state
                         .queued_actions
                         .push(UiAction::ImportFile(path));

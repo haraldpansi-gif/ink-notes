@@ -24,6 +24,8 @@ pub enum PickerKind {
     Image,
     /// PDF, Xournal++, Rnote or Saber file to import as a new notebook
     Import,
+    /// PDF whose pages are inserted after the current page
+    InsertPdf,
     /// Folder for the notebooks (Issue #49): lists folders only
     Folder,
 }
@@ -34,6 +36,7 @@ impl PickerKind {
         match self {
             PickerKind::Image => is_supported_image_path(path),
             PickerKind::Import => crate::import::is_importable_path(path),
+            PickerKind::InsertPdf => is_pdf_path(path),
             PickerKind::Folder => false,
         }
     }
@@ -66,7 +69,7 @@ impl FilePicker {
             .or_else(|| {
                 let preferred = match kind {
                     PickerKind::Image => tn!("🖼 Bilder"),
-                    PickerKind::Import => tn!("⬇ Downloads"),
+                    PickerKind::Import | PickerKind::InsertPdf => tn!("⬇ Downloads"),
                     PickerKind::Folder => tn!("🏠 Persönlicher Ordner"),
                 };
                 let all = shortcuts();
@@ -252,6 +255,10 @@ mod tests {
                 "Skript.PDF",
                 "Uni.sbn2"
             ]
+        );
+        assert_eq!(
+            names(PickerKind::InsertPdf),
+            ["aOrdner", "zOrdner", "Skript.PDF"]
         );
         assert_eq!(names(PickerKind::Folder), ["aOrdner", "zOrdner"]);
     }

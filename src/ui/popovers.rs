@@ -790,6 +790,19 @@ pub(super) fn render_popovers(
                                             {
                                                 actions.push(UiAction::AddPage);
                                             }
+                                            if ui
+                                                .add_enabled_ui(!state.endless, |ui| {
+                                                    ui.add_sized(
+                                                        [ui.available_width(), 30.0],
+                                                        egui::Button::new(t!("📄  PDF-Seiten einfügen …")),
+                                                    )
+                                                })
+                                                .inner
+                                                .on_hover_text(t!("Alle Seiten eines PDFs nach der aktuellen Seite einfügen, z. B. ein Übungsblatt zu den Folien"))
+                                                .clicked()
+                                            {
+                                                state.open_insert_pdf_picker();
+                                            }
                                             delete_page_buttons(ui, state, notebook, actions);
 
                                             section(ui, t!("ZOOM"));

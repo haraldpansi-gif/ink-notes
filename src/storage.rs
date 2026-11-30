@@ -1612,31 +1612,7 @@ pub fn create_notebook_from_pdf(
         let asset = crate::assets::AssetStore::new(&dir)
             .import_pdf(&pdf_bytes)
             .map_err(|e| e.to_string())?;
-        let mut pages: Vec<Page> = sizes
-            .iter()
-            .enumerate()
-            .map(|(i, &(width_pt, height_pt))| {
-                let mut page = Page::new(i as u64 + 1, PageBackground::Blank)
-                    .with_size(crate::document::pdf_page_size(width_pt, height_pt));
-                page.pdf_background = Some(crate::document::PdfBackground {
-                    asset: asset.clone(),
-                    page: i as u32,
-                    width_pt,
-                    height_pt,
-                });
-                page
-            })
-            .collect();
-        // PDF-Gliederung (/Outlines) als Seitentitel + Lesezeichen (inkl. Verschachtelung) übernehmen
-        for (page_idx, outline_title, level) in crate::pdf_doc::extract_outlines(&pdf_bytes) {
-            if let Some(page) = pages.get_mut(page_idx) {
-                if page.title.is_none() {
-                    page.title = Some(outline_title);
-                    page.bookmarked = true;
-                    page.outline_level = level;
-                }
-            }
-        }
+        let pages = pdf_pages(&pdf_bytes, &asset, &sizes, 1);
         let page_count = pages.len() as u64;
         let notebook = Notebook::from_pages(pages, 0, 1, page_count + 1);
         let mut manifest = load_manifest(&dir).map_err(|e| e.to_string())?;
@@ -1651,6 +1627,62 @@ pub fn create_notebook_from_pdf(
             Err(err)
         }
     }
+}
+
+/// One page for every page of the PDF `asset` (`sizes` from [`crate::pdf_doc::page_sizes`]),
+/// with ids from `first_id` on. The PDF's outline becomes page titles and bookmarks.
+fn pdf_pages(pdf_bytes: &[u8], asset: &str, sizes: &[(f32, f32)], first_id: u64) -> Vec<Page> {
+    let mut pages: Vec<Page> = sizes
+        .iter()
+        .enumerate()
+        .map(|(i, &(width_pt, height_pt))| {
+            let mut page = Page::new(first_id + i as u64, PageBackground::Blank)
+                .with_size(crate::document::pdf_page_size(width_pt, height_pt));
+            page.pdf_background = Some(crate::document::PdfBackground {
+                asset: asset.to_string(),
+                page: i as u32,
+                width_pt,
+                height_pt,
+            });
+            page
+        })
+        .collect();
+    // PDF-Gliederung (/Outlines) als Seitentitel + Lesezeichen (inkl. Verschachtelung) übernehmen
+    for (page_idx, outline_title, level) in crate::pdf_doc::extract_outlines(pdf_bytes) {
+        if let Some(page) = pages.get_mut(page_idx) {
+            if page.title.is_none() {
+                page.title = Some(outline_title);
+                page.bookmarked = true;
+                page.outline_level = level;
+            }
+        }
+    }
+    pages
+}
+
+/// Inserts every page of a PDF after the current page of `notebook` (stored in
+/// `notebook_dir`) and returns the indices of the new pages; the current page stays.
+pub fn insert_pdf_pages(
+    notebook_dir: &Path,
+    notebook: &mut Notebook,
+    pdf_bytes: Vec<u8>,
+) -> Result<std::ops::Range<usize>, String> {
+    if notebook.is_endless() {
+        return Err(t!("In ein endloses Notizbuch lassen sich keine Seiten einfügen").to_string());
+    }
+    let sizes = crate::pdf_doc::page_sizes(pdf_bytes.clone())?;
+    if sizes.is_empty() {
+        return Err(t!("Das PDF hat keine Seiten").to_string());
+    }
+    let asset = crate::assets::AssetStore::new(notebook_dir)
+        .import_pdf(&pdf_bytes)
+        .map_err(|e| e.to_string())?;
+    let pages = pdf_pages(&pdf_bytes, &asset, &sizes, notebook.next_page_id);
+    notebook.next_page_id += pages.len() as u64;
+    let start = (notebook.current_page_index + 1).min(notebook.pages.len());
+    let end = start + pages.len();
+    notebook.pages.splice(start..start, pages);
+    Ok(start..end)
 }
 
 /// Benennt ein Notizbuch um und aktualisiert das Manifest atomar auf der Festplatte.
@@ -3252,6 +3284,92 @@ mod tests {
         assert_eq!(stroke.object_corners(), Some(corners));
         assert_eq!(stroke.color, [0.15, 0.35, 0.85, 1.0]);
         assert!(stroke.is_text() && !stroke.is_image() && stroke.vertices.is_empty());
+    }
+
+    #[test]
+    fn test_pdf_pages_are_inserted_after_the_current_page() {
+        // Slides as a notebook, an exercise sheet inserted after the first slide
+        let temp_dir = tempfile::tempdir().unwrap();
+        let slides = crate::pdf_doc::tests::sample_pdf(&[(842.0, 595.0, 0), (842.0, 595.0, 0)]);
+        let sheet = crate::pdf_doc::tests::sample_pdf(&[(595.0, 842.0, 0); 3]);
+        let (mut notebook, mut manifest, dir) =
+            create_notebook_from_pdf(temp_dir.path(), "Folien", slides).unwrap();
+        load_all_pages(&dir, &mut notebook).unwrap();
+        notebook.current_page_index = 0;
+
+        assert!(insert_pdf_pages(&dir, &mut notebook, b"kein pdf".to_vec()).is_err());
+        assert_eq!(notebook.pages.len(), 2);
+
+        let inserted = insert_pdf_pages(&dir, &mut notebook, sheet).unwrap();
+        assert_eq!(inserted, 1..4);
+        assert_eq!(notebook.current_page_index, 0);
+        let source = |i: usize| {
+            let pdf = notebook.pages[i].pdf_background.as_ref().unwrap();
+            (pdf.asset.clone(), pdf.page)
+        };
+        let (slides_asset, _) = source(0);
+        let (sheet_asset, _) = source(1);
+        assert_ne!(slides_asset, sheet_asset);
+        assert_eq!(
+            (0..5).map(source).collect::<Vec<_>>(),
+            vec![
+                (slides_asset.clone(), 0),
+                (sheet_asset.clone(), 0),
+                (sheet_asset.clone(), 1),
+                (sheet_asset.clone(), 2),
+                (slides_asset.clone(), 1),
+            ]
+        );
+        assert_eq!(
+            notebook.pages[1].size,
+            crate::document::pdf_page_size(595.0, 842.0)
+        );
+        let mut ids: Vec<u64> = notebook.pages.iter().map(|p| p.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 5, "every page keeps its own id");
+        assert!(notebook.next_page_id > *ids.last().unwrap());
+
+        // Saved and read again, in the same order; the export lays both PDFs underneath
+        save_notebook(&dir, &notebook, &mut manifest).unwrap();
+        let (mut reloaded, _) = load_notebook(&dir).unwrap();
+        load_all_pages(&dir, &mut reloaded).unwrap();
+        assert_eq!(
+            reloaded
+                .pages
+                .iter()
+                .map(|p| p.pdf_background.clone())
+                .collect::<Vec<_>>(),
+            notebook
+                .pages
+                .iter()
+                .map(|p| p.pdf_background.clone())
+                .collect::<Vec<_>>()
+        );
+        let assets = crate::assets::AssetStore::new(&dir);
+        let bytes = crate::export::export_notebook_to_bytes(
+            &reloaded,
+            crate::export::ExportStrategy::FilledPolygon,
+            Some(&assets),
+            crate::background::PatternColor::default(),
+        )
+        .unwrap();
+        let doc = lopdf::Document::load_mem(&bytes).unwrap();
+        assert_eq!(doc.get_pages().len(), 5);
+        for page_id in doc.get_pages().into_values() {
+            let content = doc.get_page_content(page_id);
+            assert!(String::from_utf8_lossy(&content).starts_with("q "));
+        }
+    }
+
+    #[test]
+    fn test_no_pdf_pages_in_an_endless_notebook() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let mut notebook = Notebook::new();
+        assert!(notebook.make_endless());
+        let sheet = crate::pdf_doc::tests::sample_pdf(&[(595.0, 842.0, 0)]);
+        assert!(insert_pdf_pages(temp_dir.path(), &mut notebook, sheet).is_err());
+        assert_eq!(notebook.pages.len(), 1);
     }
 
     #[test]

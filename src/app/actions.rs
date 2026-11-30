@@ -927,6 +927,52 @@ impl AppState {
                     }
                 }
             }
+            UiAction::InsertPdfFile(path) => {
+                finish_text_edit(
+                    &mut self.canvas,
+                    &mut self.notebook,
+                    &mut self.manifest,
+                    &mut self.autosave,
+                    &mut self.ui_state,
+                );
+                let after = self.notebook.current_page_index + 1;
+                let inserted = std::fs::read(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| {
+                        storage::insert_pdf_pages(&self.storage_dir, &mut self.notebook, bytes)
+                    });
+                match inserted {
+                    Ok(pages) => {
+                        self.manifest.sync_from_notebook(&self.notebook);
+                        for page in &self.notebook.pages[pages.clone()] {
+                            self.autosave.mark_page_dirty(page, &self.manifest);
+                        }
+                        let count = pages.len();
+                        switch_to_page(
+                            pages.start,
+                            false,
+                            &mut self.canvas,
+                            &mut self.notebook,
+                            &mut self.manifest,
+                            &mut self.autosave,
+                            &self.storage_dir,
+                            &mut self.selection_state,
+                            &mut self.ui_state,
+                            &self.window,
+                        );
+                        self.ui_state.set_export_message(t!(
+                            "PDF eingefügt: {count} Seite(n) nach Seite {number}",
+                            count = count,
+                            number = after
+                        ));
+                    }
+                    Err(err) => self.ui_state.set_export_message(t!(
+                        "PDF konnte nicht eingefügt werden: {err}",
+                        err = err
+                    )),
+                }
+                self.window.request_redraw();
+            }
             UiAction::ImportFile(path) => {
                 if save_before_switch(
                     &mut self.canvas,

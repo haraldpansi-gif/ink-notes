@@ -135,6 +135,9 @@ pub fn take_messages() -> (Vec<egui::Event>, Vec<UiAction>) {
                     (Some(PickerKind::Import), Some(path)) => {
                         actions.push(UiAction::ImportFile(path))
                     }
+                    (Some(PickerKind::InsertPdf), Some(path)) => {
+                        actions.push(UiAction::InsertPdfFile(path))
+                    }
                     _ => {}
                 }
             }
@@ -186,6 +189,7 @@ pub fn pick_file(kind: PickerKind) -> bool {
         PickerKind::Image => "image/*",
         // Xournal++, Rnote and Saber files have no MIME type of their own
         PickerKind::Import => "*/*",
+        PickerKind::InsertPdf => "application/pdf",
         PickerKind::Folder => return false,
     };
     *PICKING.lock().unwrap_or_else(|e| e.into_inner()) = Some(kind);

@@ -17,6 +17,48 @@ pub(super) fn render_dialogs(
     updater: &crate::updater::UpdaterController,
     actions: &mut Vec<UiAction>,
 ) {
+    // A PDF dropped onto the window: insert it here or open it as a new notebook
+    if let Some(path) = state.dropped_pdf.clone() {
+        let width = dialog_width(ctx, state, 420.0);
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        dialog_window(t!("PDF einfügen"), state, false).show(ctx, |ui| {
+            ui.set_width(width);
+            touch_friendly_spacing(ui);
+            if dialog_header(ui, t!("📄 PDF einfügen"), true) {
+                state.dropped_pdf = None;
+            }
+            ui.add(egui::Label::new(t!("Was soll mit „{name}“ passieren?", name = name)).wrap());
+            ui.add_space(6.0);
+            let full = [ui.available_width(), 32.0];
+            if ui
+                .add_sized(
+                    full,
+                    egui::Button::new(t!("➕  Seiten nach der aktuellen Seite einfügen")),
+                )
+                .clicked()
+            {
+                actions.push(UiAction::InsertPdfFile(path.clone()));
+                state.dropped_pdf = None;
+            }
+            if ui
+                .add_sized(
+                    full,
+                    egui::Button::new(t!("📄  Als neues Notizbuch öffnen")),
+                )
+                .clicked()
+            {
+                actions.push(UiAction::ImportFile(path.clone()));
+                state.dropped_pdf = None;
+            }
+            if ui.button(t!("Abbrechen")).clicked() {
+                state.dropped_pdf = None;
+            }
+        });
+    }
+
     // 3a. Volltext-Suche (Strg+F)
     if state.is_search_open {
         let width = dialog_width(ctx, state, 440.0);
@@ -1098,6 +1140,17 @@ pub(super) fn file_picker_dialog(
              Texte und Bilder werden übernommen, bei Xournal++ und Saber auch PDF-Hintergründe."
             ),
         ),
+        PickerKind::InsertPdf => (
+            t!("PDF einfügen"),
+            t!("📄 PDF einfügen"),
+            "📄",
+            t!("Keine Ordner oder PDFs"),
+            t!(
+                "Alle Seiten des PDFs kommen nach der aktuellen Seite in dieses Notizbuch, \
+             z. B. ein Übungsblatt zu den Vorlesungsfolien. Seitentitel und Lesezeichen des \
+             PDFs werden übernommen."
+            ),
+        ),
         PickerKind::Folder => (
             t!("Speicherort wählen"),
             t!("📁 Speicherort wählen"),
@@ -1210,6 +1263,7 @@ pub(super) fn file_picker_dialog(
         actions.push(match picker_kind {
             PickerKind::Image => UiAction::InsertImageFile(path),
             PickerKind::Import => UiAction::ImportFile(path),
+            PickerKind::InsertPdf => UiAction::InsertPdfFile(path),
             PickerKind::Folder => UiAction::SetStorageDir(Some(path)),
         });
         close = true;

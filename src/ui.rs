@@ -394,6 +394,8 @@ pub enum UiAction {
     InsertImageFile(std::path::PathBuf),
     /// PDF als neues Notizbuch importieren
     ImportFile(std::path::PathBuf),
+    /// Insert every page of a PDF after the current page
+    InsertPdfFile(std::path::PathBuf),
     /// Store the notebooks in this folder, `None` for the default location (Issue #49)
     SetStorageDir(Option<std::path::PathBuf>),
     /// Sign in to a Nextcloud server through the browser; with the fingerprint of a
@@ -481,6 +483,8 @@ pub struct UiState {
     pub moving: Option<MoveSubject>,
     pub renaming_title_input: String,
     pub document_modal_rect: Option<egui::Rect>,
+    /// A PDF dropped onto the window: insert it here or open it as a new notebook?
+    pub dropped_pdf: Option<std::path::PathBuf>,
     /// Volltext-Suche (Strg+F)
     pub is_search_open: bool,
     pub search_focus: bool,
@@ -643,6 +647,7 @@ impl Default for UiState {
             moving: None,
             renaming_title_input: String::new(),
             document_modal_rect: None,
+            dropped_pdf: None,
             is_search_open: false,
             search_focus: false,
             search_query: String::new(),
@@ -756,6 +761,7 @@ impl UiState {
         self.is_search_open = false;
         self.is_update_dialog_open = false;
         self.file_picker = None;
+        self.dropped_pdf = None;
     }
 
     /// Blendet das Lineal ein (waagerecht in der Mitte des sichtbaren Blattbereichs) oder aus.
@@ -799,6 +805,11 @@ impl UiState {
     /// Opens the file picker "Import" (PDF, Xournal++, Rnote, Saber) in the last used folder.
     pub fn open_import_picker(&mut self) {
         self.open_file_picker(PickerKind::Import);
+    }
+
+    /// Opens the file picker "Insert PDF" (pages after the current one) in the last used folder.
+    pub fn open_insert_pdf_picker(&mut self) {
+        self.open_file_picker(PickerKind::InsertPdf);
     }
 
     /// Opens the folder picker for the storage location in the home folder.
@@ -2373,6 +2384,42 @@ mod tests {
             ctx.end_pass().textures_delta.clear();
         }
         actions
+    }
+
+    #[test]
+    fn test_dropped_pdf_asks_where_it_goes() {
+        // From top to bottom the dialog offers: insert here, open as a new notebook, cancel
+        let notebook = Notebook::new();
+        let path = std::path::PathBuf::from("/tmp/Blatt 3.pdf");
+        let mut state = UiState::new();
+        state.dropped_pdf = Some(path.clone());
+        let ctx = render_frames(&mut state, &notebook, 3);
+        let window = ctx
+            .memory(|m| m.area_rect(egui::Id::unique(t!("PDF einfügen"))))
+            .expect("dialog shown");
+        let mut chosen = Vec::new();
+        let mut y = window.top() + 40.0;
+        while y < window.bottom() {
+            state.dropped_pdf = Some(path.clone());
+            let actions = click_at(
+                &ctx,
+                &mut state,
+                &notebook,
+                egui::pos2(window.left() + 40.0, y),
+            );
+            if state.dropped_pdf.is_none() && chosen.last() != Some(&actions) {
+                chosen.push(actions);
+            }
+            y += 4.0;
+        }
+        assert_eq!(
+            chosen[..3],
+            [
+                vec![UiAction::InsertPdfFile(path.clone())],
+                vec![UiAction::ImportFile(path)],
+                vec![],
+            ]
+        );
     }
 
     #[test]
