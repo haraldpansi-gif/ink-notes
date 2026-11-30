@@ -84,6 +84,11 @@
   </branding>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.51.0" date="2026-11-30">
+      <description>
+        <p>The pages of another PDF can be inserted into an open notebook after the current page, from the menu or by dragging the PDF onto the notebook; page titles and bookmarks come along.</p>
+      </description>
+    </release>
     <release version="0.50.5" date="2026-11-28">
       <description>
         <p>"Index now" tries handwriting recognition again on pages that came back empty before, instead of skipping them until they change (#66).</p>
