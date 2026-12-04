@@ -151,8 +151,55 @@ impl AppState {
         if self.disk_watch.dir != self.storage_dir {
             self.disk_watch = DiskWatch::new(self.storage_dir.clone(), Instant::now());
         }
+        // Where I am in a shared notebook, for the others (Issue #69). The sync's view is
+        // otherwise only taken over when drawing, so look at it now and then.
+        if self.disk_watch.is_due(Instant::now()) {
+            let fresh = self.cloud.view();
+            if fresh != self.ui_state.cloud {
+                self.ui_state.cloud = fresh;
+                self.window.request_redraw();
+            }
+        }
+        let view = &self.ui_state.cloud;
+        let shared = view.account.is_some()
+            && (crate::cloud_sync::is_shared_folder(&self.manifest.id)
+                || view.sharing.outgoing.contains_key(&self.manifest.id));
+        let name = view
+            .sharing
+            .display_name
+            .clone()
+            .unwrap_or_else(crate::storage::device_name);
+        let page_id = self.notebook.current_page().id;
+        if self
+            .presence
+            .update(&self.storage_dir, page_id, &name, shared)
+        {
+            self.cloud.sync_soon();
+        }
+
         let now = Instant::now();
         if self.disk_watch.is_due(now) {
+            // Who else is here
+            let others = if shared {
+                crate::presence::read_others(&self.storage_dir)
+            } else {
+                Vec::new()
+            };
+            if others != self.ui_state.presence {
+                let joined: Vec<String> = others
+                    .iter()
+                    .filter(|p| !self.ui_state.presence.iter().any(|o| o.device == p.device))
+                    .map(|p| p.name.clone())
+                    .collect();
+                for name in joined {
+                    self.ui_state.set_export_message(t!(
+                        "👥 {name} ist jetzt auch in diesem Notizbuch",
+                        name = name
+                    ));
+                }
+                self.ui_state.presence = others;
+                self.window.request_redraw();
+            }
             let idle = new_status == AutosaveStatus::Saved
                 && !self.is_drawing
                 && !self.is_stylus_drawing
@@ -192,7 +239,7 @@ impl AppState {
                     }
                     if let Some(marker) = &outcome.opened_elsewhere {
                         self.ui_state.set_export_message(t!(
-                                    "⚠ Gerade auf '{device}' geöffnet – Änderungen dort können deine überschreiben",
+                                    "Gerade auf '{device}' geöffnet – Änderungen von beiden werden zusammengeführt",
                                     device = marker.device
                                 ));
                     }

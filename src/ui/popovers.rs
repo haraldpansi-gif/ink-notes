@@ -803,6 +803,29 @@ pub(super) fn render_popovers(
                                             {
                                                 state.open_insert_pdf_picker();
                                             }
+                                            if ui
+                                                .add_sized(
+                                                    [ui.available_width(), 30.0],
+                                                    egui::Button::new(t!("💬  Kommentar hinzufügen")),
+                                                )
+                                                .on_hover_text(t!("Eine Notiz an die Seite heften; antippen zeigt sie, mit „Erledigt“ und „Löschen“"))
+                                                .clicked()
+                                            {
+                                                // In the middle of what is in view of the page
+                                                let page = notebook.current_page();
+                                                let at = state
+                                                    .page_view
+                                                    .map(|v| v.to_page(state.screen_rect.center()))
+                                                    .unwrap_or(page.size / 2.0)
+                                                    .clamp(glam::Vec2::ZERO, page.size);
+                                                state.close_overlays();
+                                                state.comment_draft = Some(super::CommentDraft {
+                                                    page_id: page.id,
+                                                    at,
+                                                    text: String::new(),
+                                                    editing: None,
+                                                });
+                                            }
                                             delete_page_buttons(ui, state, notebook, actions);
 
                                             section(ui, t!("ZOOM"));
@@ -1325,7 +1348,7 @@ pub(super) fn render_popovers(
                                                     {
                                                         let is_current =
                                                             idx == notebook.current_page_index;
-                                                        if page_thumbnail(
+                                                        let response = page_thumbnail(
                                                             ui,
                                                             state,
                                                             page,
@@ -1333,9 +1356,14 @@ pub(super) fn render_popovers(
                                                             is_current,
                                                             tile,
                                                             &mut wanted_pdfs,
-                                                        )
-                                                        .clicked()
-                                                        {
+                                                        );
+                                                        super::overlays::presence_on_tile(
+                                                            ui,
+                                                            state,
+                                                            page.id,
+                                                            response.rect,
+                                                        );
+                                                        if response.clicked() {
                                                             actions.push(UiAction::GoToPage(idx));
                                                             state.show_page_jump_popup = false;
                                                         }

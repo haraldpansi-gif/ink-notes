@@ -198,9 +198,21 @@ pub(super) fn save_ui_settings(
 
 /// Warns when the notebook is still marked as open on another device (Issue #49).
 pub(super) fn warn_if_open_elsewhere(lock: Option<&storage::NotebookLock>, ui_state: &mut UiState) {
+    // Shared with me for reading only (Issue #69): open it in view mode
+    let share = lock
+        .and_then(|l| l.path.parent())
+        .and_then(crate::cloud_sync::ShareMarker::load);
+    if let Some(share) = share.filter(|s| s.read_only) {
+        ui_state.view_mode = true;
+        ui_state.set_export_message(t!(
+            "👥 {owner} hat dieses Notizbuch nur zum Ansehen geteilt",
+            owner = share.owner_name
+        ));
+        return;
+    }
     if let Some(marker) = lock.and_then(|l| l.open_elsewhere.as_ref()) {
         ui_state.set_export_message(t!(
-            "⚠ Auch auf '{device}' geöffnet – Änderungen dort können deine überschreiben",
+            "Auch auf '{device}' geöffnet – Änderungen von beiden werden zusammengeführt",
             device = marker.device
         ));
     }

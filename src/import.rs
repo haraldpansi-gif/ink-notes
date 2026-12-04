@@ -129,6 +129,7 @@ pub fn page(
         outline_level: 0,
         size: (size != crate::document::A4_SIZE).then(|| size.to_array()),
         strokes,
+        comments: Vec::new(),
     }
     .to_page()
 }

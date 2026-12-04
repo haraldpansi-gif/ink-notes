@@ -12,6 +12,30 @@ use super::helpers::*;
 use super::AppState;
 
 impl AppState {
+    /// Changes the comments of a page and saves it (Issue #69).
+    fn change_comments(
+        &mut self,
+        page_id: u64,
+        change: impl FnOnce(&mut Vec<crate::document::Comment>),
+    ) {
+        if self.autosave.is_read_only() {
+            self.ui_state
+                .set_export_message(t!("Schreibgeschützt – Kommentar nicht gespeichert"));
+            return;
+        }
+        let Some(page) = self
+            .notebook
+            .pages
+            .iter_mut()
+            .find(|p| p.id == page_id && p.is_loaded)
+        else {
+            return;
+        };
+        change(&mut page.comments);
+        self.autosave.mark_page_dirty(page, &self.manifest);
+        self.window.request_redraw();
+    }
+
     pub(super) fn handle_ui_action(
         &mut self,
         action: UiAction,
@@ -1400,6 +1424,64 @@ impl AppState {
                 let _ = self.autosave.flush();
                 self.cloud.sync_now();
                 self.window.request_redraw();
+            }
+            UiAction::SearchSharees(query) => {
+                self.cloud.search_sharees(&query);
+            }
+            UiAction::ShareNotebook {
+                notebook,
+                share_with,
+                share_type,
+            } => {
+                // Its files must be on the server first
+                let _ = self.autosave.flush();
+                self.cloud
+                    .share_notebook(&notebook, &share_with, share_type);
+                self.window.request_redraw();
+            }
+            UiAction::Unshare(share_id) => {
+                self.cloud.unshare(&share_id);
+                self.window.request_redraw();
+            }
+            UiAction::AddComment { page_id, at, text } => {
+                let author = self
+                    .ui_state
+                    .cloud
+                    .sharing
+                    .display_name
+                    .clone()
+                    .unwrap_or_else(storage::device_name);
+                self.change_comments(page_id, |comments| {
+                    comments.push(crate::document::Comment::new(&author, &text, at));
+                });
+            }
+            UiAction::EditComment {
+                page_id,
+                comment_id,
+                text,
+            } => {
+                self.change_comments(page_id, |comments| {
+                    if let Some(c) = comments.iter_mut().find(|c| c.id == comment_id) {
+                        c.text = text;
+                    }
+                });
+            }
+            UiAction::SetCommentDone {
+                page_id,
+                comment_id,
+                done,
+            } => {
+                self.change_comments(page_id, |comments| {
+                    if let Some(c) = comments.iter_mut().find(|c| c.id == comment_id) {
+                        c.done = done;
+                    }
+                });
+            }
+            UiAction::DeleteComment {
+                page_id,
+                comment_id,
+            } => {
+                self.change_comments(page_id, |comments| comments.retain(|c| c.id != comment_id));
             }
             UiAction::CloudDisconnect => {
                 self.cloud.disconnect();

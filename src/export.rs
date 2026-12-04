@@ -430,6 +430,22 @@ fn generate_pdf_document_with(
             layer("Text", &|l| render_text_layer(l, page, &fonts));
         }
         layer("Ink", &|l| render_ink_layer(l, page, strategy));
+        // Comments become PDF notes (Issue #69)
+        for comment in &page.comments {
+            let [r, g, b] = crate::presence::color_of(&comment.author);
+            let text = if comment.done {
+                t!("{text} (erledigt)", text = comment.text)
+            } else {
+                comment.text.clone()
+            };
+            page_ref.add_note(crate::pdf_writer::Note {
+                x: comment.x * PT_PER_UNIT,
+                y: (page.size.y - comment.y) * PT_PER_UNIT + 20.0,
+                author: comment.author.clone(),
+                text,
+                color: [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0],
+            });
+        }
     }
 
     Ok(doc)
@@ -1878,6 +1894,55 @@ mod tests {
             "{sizes:?} statt {size:?}"
         );
         assert!(sizes[0].0 < pt(4_000.0), "nicht die ganze endlose Seite");
+    }
+
+    #[test]
+    fn test_comments_become_pdf_notes() {
+        let mut notebook = Notebook::new();
+        notebook.add_page(PageBackground::Blank);
+        let at = glam::Vec2::new(1000.0, 500.0);
+        notebook.pages[1]
+            .comments
+            .push(crate::document::Comment::new(
+                "Pia",
+                "Hier fehlt ein Schritt",
+                at,
+            ));
+        let bytes = export_notebook_to_bytes(
+            &notebook,
+            ExportStrategy::FilledPolygon,
+            None,
+            PatternColor::default(),
+        )
+        .unwrap();
+        let doc = lopdf::Document::load_mem(&bytes).unwrap();
+        let pages: Vec<lopdf::ObjectId> = doc.get_pages().into_values().collect();
+        let first = doc.get_dictionary(pages[0]).unwrap();
+        assert!(!first.has(b"Annots"));
+        let second = doc.get_dictionary(pages[1]).unwrap();
+        let annots = second.get(b"Annots").unwrap().as_array().unwrap();
+        assert_eq!(annots.len(), 1);
+        let note = doc
+            .get_dictionary(annots[0].as_reference().unwrap())
+            .unwrap();
+        assert_eq!(note.get(b"Subtype").unwrap().as_name().unwrap(), b"Text");
+        let contents = match note.get(b"Contents").unwrap() {
+            lopdf::Object::String(raw, _) => raw.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(contents, b"Hier fehlt ein Schritt");
+        // At the spot: 100 mm from the left, 50 mm from the top
+        let rect: Vec<f32> = note
+            .get(b"Rect")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_float().unwrap())
+            .collect();
+        let mm = 72.0 / 25.4;
+        assert!((rect[0] - 100.0 * mm).abs() < 0.5, "{rect:?}");
+        assert!((rect[1] - (297.0 - 50.0) * mm).abs() < 0.5, "{rect:?}");
     }
 
     #[test]

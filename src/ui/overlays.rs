@@ -19,11 +19,13 @@ pub(super) fn render_canvas_overlays(
 ) {
     page_separators(ctx, state, notebook);
     page_scrollbar(ctx, state, notebook, actions);
+    presence_chips(ctx, state, notebook, actions);
+    comment_pins(ctx, state, notebook, actions);
     space_preview(ctx, state, notebook);
     ruler_overlay(ctx, state);
     text_edit_overlay(ctx, state);
     math_suggestion(ctx, state, notebook);
-    context_menu(ctx, state, actions);
+    context_menu(ctx, state, notebook, actions);
 }
 
 /// Size of a page picker tile: as high as the tallest page of the notebook needs, so that
@@ -446,7 +448,12 @@ pub(super) fn page_title_list(
 }
 /// Kontextmenü nach langem Drücken auf das Blatt: Einfügen an dieser Stelle. Ein Tippen
 /// daneben oder Esc schließt es.
-pub(super) fn context_menu(ctx: &egui::Context, state: &mut UiState, actions: &mut Vec<UiAction>) {
+pub(super) fn context_menu(
+    ctx: &egui::Context,
+    state: &mut UiState,
+    notebook: &Notebook,
+    actions: &mut Vec<UiAction>,
+) {
     let Some(menu) = state.context_menu else {
         return;
     };
@@ -473,6 +480,19 @@ pub(super) fn context_menu(ctx: &egui::Context, state: &mut UiState, actions: &m
                     .clicked()
                 {
                     state.open_image_picker();
+                }
+                if ui
+                    .add_sized([220.0, 36.0], egui::Button::new(t!("💬  Kommentar")))
+                    .on_hover_text(t!("Eine Notiz an diese Stelle heften, z. B. für die anderen in einem geteilten Notizbuch"))
+                    .clicked()
+                {
+                    state.context_menu = None;
+                    state.comment_draft = Some(super::CommentDraft {
+                        page_id: notebook.current_page().id,
+                        at: menu.page,
+                        text: String::new(),
+                        editing: None,
+                    });
                 }
             })
         });
@@ -647,6 +667,27 @@ pub(super) fn page_scrollbar(
             };
             ui.painter()
                 .rect_filled(bar, egui::CornerRadius::same((bar_w / 2.0) as u8), color);
+            // Where the others are (Issue #69): a dot with their initial
+            let total = (max.y - min.y).max(1.0);
+            for presence in &state.presence {
+                let Some(idx) = notebook.pages.iter().position(|p| p.id == presence.page) else {
+                    continue;
+                };
+                let (Some(origin), Some(size)) = (stack.origins.get(idx), stack.sizes.get(idx))
+                else {
+                    continue;
+                };
+                let middle = origin.y + size.y / 2.0;
+                let fraction = ((middle - min.y) / total).clamp(0.0, 1.0);
+                let y = track.top()
+                    + fraction * (track.height() - thumb.height())
+                    + thumb.height() / 2.0;
+                presence_dot(
+                    ui.painter(),
+                    egui::pos2(track.center().x, y),
+                    &presence.name,
+                );
+            }
             response
         })
         .inner;
@@ -852,4 +893,301 @@ pub(super) fn ruler_overlay(ctx: &egui::Context, state: &mut UiState) {
         egui::FontId::proportional((radius * 1.1).clamp(10.0, 20.0)),
         egui::Color32::WHITE,
     );
+}
+
+/// A round marker in the color of a person, with their initial.
+fn presence_dot(painter: &egui::Painter, center: egui::Pos2, name: &str) {
+    let [r, g, b] = crate::presence::color_of(name);
+    painter.circle(
+        center,
+        8.0,
+        egui::Color32::from_rgb(r, g, b),
+        egui::Stroke::new(1.5, egui::Color32::WHITE),
+    );
+    let initial: String = name
+        .chars()
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .collect();
+    painter.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        initial,
+        egui::FontId::proportional(10.0),
+        egui::Color32::WHITE,
+    );
+}
+
+/// Who else has the notebook open and on which page (Issue #69); a tap jumps there.
+fn presence_chips(
+    ctx: &egui::Context,
+    state: &mut UiState,
+    notebook: &Notebook,
+    actions: &mut Vec<UiAction>,
+) {
+    if state.presence.is_empty() {
+        return;
+    }
+    let screen = ctx.viewport_rect();
+    let top = state.tab_bar_rect.map_or(screen.top(), |r| r.bottom()) + 8.0;
+    egui::Area::new(egui::Id::unique("presence_chips"))
+        .order(egui::Order::Middle)
+        .pivot(egui::Align2::CENTER_TOP)
+        .fixed_pos(egui::pos2(screen.center().x, top))
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                for presence in &state.presence {
+                    let idx = notebook.pages.iter().position(|p| p.id == presence.page);
+                    let text = match idx {
+                        Some(idx) => t!("{name} · S. {page}", name = presence.name, page = idx + 1),
+                        None => presence.name.clone(),
+                    };
+                    let [r, g, b] = crate::presence::color_of(&presence.name);
+                    let button = egui::Button::new(
+                        egui::RichText::new(text)
+                            .color(egui::Color32::WHITE)
+                            .size(13.0),
+                    )
+                    .fill(egui::Color32::from_rgba_unmultiplied(r, g, b, 220))
+                    .corner_radius(egui::CornerRadius::same(12));
+                    let response = ui
+                        .add(button)
+                        .on_hover_text(t!("Zur Seite von {name}", name = presence.name));
+                    if response.clicked() {
+                        if let Some(idx) = idx {
+                            actions.push(UiAction::GoToPage(idx));
+                        }
+                    }
+                }
+            });
+        });
+}
+
+/// Names of the others on a page, for its tile in the page overview.
+pub(super) fn presence_on_tile(ui: &egui::Ui, state: &UiState, page_id: u64, tile: egui::Rect) {
+    let names: Vec<&str> = state
+        .presence
+        .iter()
+        .filter(|p| p.page == page_id)
+        .map(|p| p.name.as_str())
+        .collect();
+    for (i, name) in names.iter().enumerate() {
+        presence_dot(
+            ui.painter(),
+            egui::pos2(tile.right() - 10.0 - 18.0 * i as f32, tile.top() + 10.0),
+            name,
+        );
+    }
+}
+
+/// "5 min ago" and the like.
+fn time_ago(created: u64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let secs = now.saturating_sub(created);
+    match secs {
+        0..60 => t!("gerade eben").to_string(),
+        60..3600 => t!("vor {n} Min.", n = secs / 60).to_string(),
+        3600..86400 => t!("vor {n} Std.", n = secs / 3600).to_string(),
+        _ => t!("vor {n} Tag(en)", n = secs / 86400).to_string(),
+    }
+}
+
+/// Comments pinned to the pages in view (Issue #69): a bubble per comment; tapping it shows
+/// the text with "done" and "delete", and a comment being written gets its editor.
+pub(super) fn comment_pins(
+    ctx: &egui::Context,
+    state: &mut UiState,
+    notebook: &Notebook,
+    actions: &mut Vec<UiAction>,
+) {
+    let Some(view) = state.page_view else {
+        return;
+    };
+    let screen = ctx.viewport_rect();
+    let stack = notebook.page_stack();
+    let current = notebook.current_page_index;
+    // Pages in view and where their origin is in the view's coordinates
+    let pages: Vec<(usize, glam::Vec2)> = if state.continuous_scroll {
+        (0..notebook.pages.len())
+            .filter_map(|i| stack.origins.get(i).map(|o| (i, *o)))
+            .collect()
+    } else {
+        vec![(current, glam::Vec2::ZERO)]
+    };
+    let mut anchor_of_open = None;
+    let mut anchor_of_draft = None;
+    for (idx, origin) in pages {
+        let page = &notebook.pages[idx];
+        if let Some(draft) = &state.comment_draft {
+            if draft.page_id == page.id {
+                anchor_of_draft = Some(view.to_screen(origin + draft.at));
+            }
+        }
+        for comment in &page.comments {
+            let pos = view.to_screen(origin + comment.position());
+            if !screen.expand(20.0).contains(pos) {
+                continue;
+            }
+            let [r, g, b] = crate::presence::color_of(&comment.author);
+            let alpha = if comment.done { 90 } else { 235 };
+            let open = state.open_comment == Some((page.id, comment.id));
+            let response = egui::Area::new(egui::Id::unique(("comment_pin", page.id, comment.id)))
+                .order(egui::Order::Middle)
+                .pivot(egui::Align2::LEFT_BOTTOM)
+                .fixed_pos(pos)
+                .show(ctx, |ui| {
+                    let label = if comment.done { "✔" } else { "💬" };
+                    ui.add(
+                        egui::Button::new(egui::RichText::new(label).size(15.0).color(
+                            egui::Color32::from_white_alpha(if comment.done { 160 } else { 255 }),
+                        ))
+                        .fill(egui::Color32::from_rgba_unmultiplied(r, g, b, alpha))
+                        .corner_radius(egui::CornerRadius {
+                            nw: 10,
+                            ne: 10,
+                            se: 10,
+                            sw: 0,
+                        }),
+                    )
+                })
+                .inner;
+            if response.clicked() {
+                state.open_comment = (!open).then_some((page.id, comment.id));
+            }
+            if state.open_comment == Some((page.id, comment.id)) {
+                anchor_of_open = Some((page.id, comment.clone(), response.rect));
+            }
+        }
+    }
+
+    if let Some((page_id, comment, pin)) = anchor_of_open {
+        let popup = egui::Area::new(egui::Id::unique("comment_popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pin.right_top() + egui::vec2(6.0, 0.0))
+            .constrain(true)
+            .show(ctx, |ui| {
+                popover_frame().show(ui, |ui| {
+                    touch_friendly_spacing(ui);
+                    ui.set_max_width(280.0);
+                    let [r, g, b] = crate::presence::color_of(&comment.author);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(&comment.author)
+                                .strong()
+                                .color(egui::Color32::from_rgb(r, g, b)),
+                        );
+                        ui.label(
+                            egui::RichText::new(time_ago(comment.created))
+                                .size(11.0)
+                                .color(egui::Color32::from_gray(150)),
+                        );
+                    });
+                    ui.add(egui::Label::new(&comment.text).wrap());
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let (label, done) = if comment.done {
+                            (t!("↺ Wieder offen"), false)
+                        } else {
+                            (t!("✔ Erledigt"), true)
+                        };
+                        if ui.button(label).clicked() {
+                            actions.push(UiAction::SetCommentDone {
+                                page_id,
+                                comment_id: comment.id,
+                                done,
+                            });
+                            state.open_comment = None;
+                        }
+                        if ui.button("✏").on_hover_text(t!("Bearbeiten")).clicked() {
+                            state.comment_draft = Some(super::CommentDraft {
+                                page_id,
+                                at: comment.position(),
+                                text: comment.text.clone(),
+                                editing: Some(comment.id),
+                            });
+                            state.open_comment = None;
+                        }
+                        if ui
+                            .button("🗑")
+                            .on_hover_text(t!("Kommentar löschen"))
+                            .clicked()
+                        {
+                            actions.push(UiAction::DeleteComment {
+                                page_id,
+                                comment_id: comment.id,
+                            });
+                            state.open_comment = None;
+                        }
+                    });
+                })
+            });
+        let rect = popup.response.rect.union(pin);
+        let pressed_outside = ctx.input(|i| {
+            i.pointer.any_pressed() && i.pointer.press_origin().is_some_and(|p| !rect.contains(p))
+        });
+        if pressed_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.open_comment = None;
+        }
+    } else if state.open_comment.is_some() {
+        // Deleted, or its page is out of view
+        state.open_comment = None;
+    }
+
+    let Some(mut draft) = state.comment_draft.clone() else {
+        return;
+    };
+    let anchor = anchor_of_draft.unwrap_or(screen.center());
+    let mut close = false;
+    egui::Area::new(egui::Id::unique("comment_draft"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(anchor + egui::vec2(8.0, 8.0))
+        .constrain(true)
+        .show(ctx, |ui| {
+            popover_frame().show(ui, |ui| {
+                touch_friendly_spacing(ui);
+                ui.set_width(280.0);
+                ui.label(egui::RichText::new(t!("💬 Kommentar")).strong());
+                let edit = ui.add(
+                    egui::TextEdit::multiline(&mut draft.text)
+                        .hint_text(t!("z. B. Hier fehlt ein Schritt"))
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY),
+                );
+                if draft.text.is_empty() && !edit.has_focus() {
+                    edit.request_focus();
+                }
+                ui.horizontal(|ui| {
+                    let text = draft.text.trim().to_string();
+                    if ui
+                        .add_enabled(!text.is_empty(), egui::Button::new(t!("✔ Speichern")))
+                        .clicked()
+                    {
+                        actions.push(match draft.editing {
+                            Some(comment_id) => UiAction::EditComment {
+                                page_id: draft.page_id,
+                                comment_id,
+                                text,
+                            },
+                            None => UiAction::AddComment {
+                                page_id: draft.page_id,
+                                at: draft.at,
+                                text,
+                            },
+                        });
+                        close = true;
+                    }
+                    if ui.button(t!("Abbrechen")).clicked() {
+                        close = true;
+                    }
+                });
+            })
+        });
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        close = true;
+    }
+    state.comment_draft = (!close).then_some(draft);
 }

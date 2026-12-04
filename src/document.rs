@@ -795,6 +795,49 @@ pub struct PageLoadWarning {
     pub quarantine_path: Option<std::path::PathBuf>,
 }
 
+/// A note pinned to a spot on a page (Issue #69). It is not part of the ink: comments are
+/// for the people a notebook is shared with, e.g. "a step is missing here".
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Comment {
+    /// Unique across devices (random), so comments made at the same time never clash
+    pub id: u64,
+    pub author: String,
+    /// UNIX time
+    pub created: u64,
+    /// Spot on the page (page units)
+    pub x: f32,
+    pub y: f32,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
+}
+
+impl Comment {
+    pub fn new(author: &str, text: &str, at: glam::Vec2) -> Self {
+        use sha2::Digest;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let device = sha2::Sha256::digest(crate::storage::device_name().as_bytes());
+        let device = u64::from_le_bytes(device[..8].try_into().unwrap_or_default());
+        // Below 2^53, so the id stays exact in any JSON reader
+        let id = (now.as_nanos() as u64 ^ device.rotate_left(29)) & ((1 << 53) - 1);
+        Self {
+            id: id.max(1),
+            author: author.to_string(),
+            created: now.as_secs(),
+            x: at.x,
+            y: at.y,
+            text: text.to_string(),
+            done: false,
+        }
+    }
+
+    pub fn position(&self) -> glam::Vec2 {
+        glam::Vec2::new(self.x, self.y)
+    }
+}
+
 /// Eine einzelne Notizbuchseite mit Strichen, Hintergrund und gecachten Meshes.
 #[derive(Debug, Clone)]
 pub struct Page {
@@ -812,6 +855,8 @@ pub struct Page {
     pub bookmarked: bool,
     /// Gliederungsebene im Inhaltsverzeichnis (0 = Kapitel, 1 = Unterkapitel, …)
     pub outline_level: u8,
+    /// Notes pinned to the page (Issue #69)
+    pub comments: Vec<Comment>,
     pub vertex_cache: Vec<InkVertex>,
     pub stroke_ranges: Vec<Range<u32>>,
     pub is_dirty: bool,
@@ -833,6 +878,7 @@ impl Page {
             title: None,
             bookmarked: false,
             outline_level: 0,
+            comments: Vec::new(),
             vertex_cache: Vec::new(),
             stroke_ranges: Vec::new(),
             is_dirty: false,
@@ -854,6 +900,7 @@ impl Page {
             title: None,
             bookmarked: false,
             outline_level: 0,
+            comments: Vec::new(),
             vertex_cache: Vec::new(),
             stroke_ranges: Vec::new(),
             is_dirty: false,
@@ -900,6 +947,10 @@ impl Page {
         let mut page = self.clone();
         for stroke in &mut page.strokes {
             stroke.translate(-origin);
+        }
+        for comment in &mut page.comments {
+            comment.x -= origin.x;
+            comment.y -= origin.y;
         }
         page.size = size;
         page.is_dirty = true;
@@ -1393,6 +1444,18 @@ impl Notebook {
             !page
                 .erase_at(eraser_pos, eraser_radius, max_stroke_radius, mode)
                 .is_empty()
+        }
+    }
+
+    /// Keeps the stroke counter above the ids of a page loaded from disk: a merge with
+    /// another device may have given strokes ids above it (`page_merge`, Issue #69).
+    pub fn claim_stroke_ids(&mut self, page_idx: usize) {
+        let max = self
+            .pages
+            .get(page_idx)
+            .and_then(|p| p.strokes.iter().map(|s| s.id).max());
+        if let Some(max) = max {
+            self.next_stroke_id = self.next_stroke_id.max(max + 1);
         }
     }
 

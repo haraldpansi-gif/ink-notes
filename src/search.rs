@@ -234,7 +234,7 @@ pub fn search_notebook(
                 page.pdf_background.as_ref(),
                 &needle,
             );
-        } else if let Ok(data) = storage::load_page(storage_dir, page.id) {
+        } else if let Ok(data) = storage::peek_page(storage_dir, page.id) {
             for stroke in &data.strokes {
                 if let Some(text) = &stroke.text {
                     if let Some(snippet) = make_snippet(&text.content, &needle) {
@@ -356,7 +356,7 @@ pub fn search_all_notebooks(
                     }
                 }
             }
-            if let Ok(data) = storage::load_page(&nb_dir, page_id) {
+            if let Ok(data) = storage::peek_page(&nb_dir, page_id) {
                 for stroke in &data.strokes {
                     if let Some(text) = &stroke.text {
                         if let Some(snippet) = make_snippet(&text.content, &needle) {

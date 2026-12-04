@@ -1284,7 +1284,7 @@ fn ocr_worker_loop(
                             let fp = page_handwriting_fingerprint(&strokes);
                             (fp, Some(strokes))
                         }
-                        None => match storage::load_page(&nb_dir, page_id) {
+                        None => match storage::peek_page(&nb_dir, page_id) {
                             Ok(data) => {
                                 let fp = page_data_handwriting_fingerprint(&data.strokes);
                                 if cache.has_text_for(page_id, fp) {

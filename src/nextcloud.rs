@@ -441,6 +441,306 @@ pub fn user_id(
         .ok_or_else(|| Error::Other(t!("Unerwartete Antwort des Servers").to_string()))
 }
 
+// ---------------------------------------------------------------------------------------------
+// Sharing notebooks (Issue #69)
+
+/// A notebook folder shared on the server.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Share {
+    pub id: String,
+    /// User id and display name of the owner
+    pub owner: String,
+    pub owner_name: String,
+    /// For shares with me: where it is in my files; for my shares: the shared folder
+    pub path: String,
+    /// User or group it is shared with
+    pub share_with: String,
+    pub share_with_name: String,
+    /// 0 user, 1 group
+    pub share_type: u8,
+    /// 1 read, 2 update, 4 create, 8 delete, 16 share
+    pub permissions: u32,
+    pub is_folder: bool,
+}
+
+impl Share {
+    /// Others may change files in it.
+    pub fn can_write(&self) -> bool {
+        self.permissions & 2 != 0
+    }
+
+    fn from_json(v: &serde_json::Value) -> Option<Self> {
+        let text = |key: &str| v[key].as_str().unwrap_or_default().to_string();
+        let id = match &v["id"] {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Number(n) => n.to_string(),
+            _ => return None,
+        };
+        Some(Self {
+            id,
+            owner: text("uid_owner"),
+            owner_name: text("displayname_owner"),
+            path: text("path"),
+            share_with: text("share_with"),
+            share_with_name: text("share_with_displayname"),
+            share_type: v["share_type"].as_u64().unwrap_or(0) as u8,
+            permissions: v["permissions"].as_u64().unwrap_or(0) as u32,
+            is_folder: v["item_type"].as_str() == Some("folder"),
+        })
+    }
+}
+
+/// Someone to share with, as the server suggests while typing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sharee {
+    pub label: String,
+    pub share_with: String,
+    /// 0 user, 1 group
+    pub share_type: u8,
+}
+
+const SHARES_API: &str = "ocs/v2.php/apps/files_sharing/api/v1";
+
+/// A call to the sharing API; the error carries the server's message (e.g. "wrong path").
+fn ocs(
+    account: &Account,
+    method: &str,
+    path: &str,
+    form: &[(&str, &str)],
+) -> Result<serde_json::Value, Error> {
+    let client = Client::new(account.pinned_cert.clone());
+    let sep = if path.contains('?') { '&' } else { '?' };
+    let url = format!("{}/{path}{sep}format=json", account.server);
+    let req = client
+        .request(method, &url)
+        .set("OCS-APIRequest", "true")
+        .set("Accept", "application/json")
+        .set(
+            "Authorization",
+            &basic_auth(&account.login_name, &account.app_password),
+        );
+    let result = if form.is_empty() {
+        req.call()
+    } else {
+        req.send_form(form)
+    };
+    match result {
+        Ok(resp) => resp
+            .into_json::<serde_json::Value>()
+            .map(|v| v["ocs"]["data"].clone())
+            .map_err(|e| Error::Other(e.to_string())),
+        Err(ureq::Error::Status(code, resp)) if code != 401 => {
+            let message = resp
+                .into_json::<serde_json::Value>()
+                .ok()
+                .and_then(|v| v["ocs"]["meta"]["message"].as_str().map(str::to_string))
+                .filter(|m| !m.is_empty());
+            Err(match message {
+                Some(message) => Error::Other(message),
+                None if code == 404 => Error::NotFound,
+                None => Error::Other(t!("Server-Fehler {code}", code = code)),
+            })
+        }
+        Err(err) => Err(client.error(err)),
+    }
+}
+
+fn encode(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+fn shares_in(data: &serde_json::Value) -> Vec<Share> {
+    data.as_array()
+        .map(|list| list.iter().filter_map(Share::from_json).collect())
+        .unwrap_or_default()
+}
+
+/// Folders and files others shared with me.
+pub fn shares_with_me(account: &Account) -> Result<Vec<Share>, Error> {
+    ocs(
+        account,
+        "GET",
+        &format!("{SHARES_API}/shares?shared_with_me=true"),
+        &[],
+    )
+    .map(|data| shares_in(&data))
+}
+
+/// What I shared with others.
+pub fn my_shares(account: &Account) -> Result<Vec<Share>, Error> {
+    ocs(account, "GET", &format!("{SHARES_API}/shares"), &[]).map(|data| shares_in(&data))
+}
+
+/// Shares a folder of mine (path in my files, e.g. `/ink-notes/mathe`) with a user or group,
+/// allowed to change everything in it.
+pub fn create_share(
+    account: &Account,
+    path: &str,
+    share_with: &str,
+    share_type: u8,
+) -> Result<Share, Error> {
+    let share_type = share_type.to_string();
+    let data = ocs(
+        account,
+        "POST",
+        &format!("{SHARES_API}/shares"),
+        &[
+            ("path", path),
+            ("shareType", &share_type),
+            ("shareWith", share_with),
+            ("permissions", "15"),
+        ],
+    )?;
+    Share::from_json(&data)
+        .ok_or_else(|| Error::Other(t!("Unerwartete Antwort des Servers").to_string()))
+}
+
+pub fn delete_share(account: &Account, id: &str) -> Result<(), Error> {
+    ocs(
+        account,
+        "DELETE",
+        &format!("{SHARES_API}/shares/{}", encode(id)),
+        &[],
+    )
+    .map(|_| ())
+}
+
+/// Users and groups whose name matches what was typed.
+pub fn search_sharees(account: &Account, query: &str) -> Result<Vec<Sharee>, Error> {
+    let data = ocs(
+        account,
+        "GET",
+        &format!(
+            "{SHARES_API}/sharees?search={}&itemType=folder&perPage=20",
+            encode(query)
+        ),
+        &[],
+    )?;
+    let mut out: Vec<Sharee> = Vec::new();
+    for group in [&data["exact"], &data] {
+        for kind in ["users", "groups"] {
+            for item in group[kind].as_array().into_iter().flatten() {
+                let share_with = item["value"]["shareWith"].as_str().unwrap_or_default();
+                let share_type = item["value"]["shareType"].as_u64().unwrap_or(0) as u8;
+                if share_with.is_empty()
+                    || out
+                        .iter()
+                        .any(|s| s.share_with == share_with && s.share_type == share_type)
+                {
+                    continue;
+                }
+                out.push(Sharee {
+                    label: item["label"].as_str().unwrap_or(share_with).to_string(),
+                    share_with: share_with.to_string(),
+                    share_type,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Display name of the signed-in user (shown to others in shared notebooks).
+pub fn display_name(account: &Account) -> Result<String, Error> {
+    let data = ocs(account, "GET", "ocs/v2.php/cloud/user", &[])?;
+    Ok(data["display-name"]
+        .as_str()
+        .or(data["displayname"].as_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or(&account.user_id)
+        .to_string())
+}
+
+/// A notebook folder shared with me, seen by the sync as a storage folder that contains just
+/// this one notebook under the local name `name`.
+pub struct Mounted<R: Remote> {
+    pub inner: R,
+    pub name: String,
+    listed: u64,
+}
+
+impl<R: Remote> Mounted<R> {
+    pub fn new(inner: R, name: &str) -> Self {
+        Self {
+            inner,
+            name: name.to_string(),
+            listed: 0,
+        }
+    }
+
+    fn inner_path<'a>(&self, path: &'a str) -> Option<&'a str> {
+        if path == self.name {
+            Some("")
+        } else {
+            path.strip_prefix(&self.name)?.strip_prefix('/')
+        }
+    }
+
+    fn map(&self, path: &str) -> Result<String, Error> {
+        self.inner_path(path)
+            .map(str::to_string)
+            .ok_or_else(|| Error::Other(format!("{path}: outside of {}", self.name)))
+    }
+
+    /// The shared folder holds a notebook.
+    pub fn is_notebook(&mut self) -> Result<bool, Error> {
+        Ok(self
+            .inner
+            .list("")?
+            .is_some_and(|entries| entries.iter().any(|e| e.path == "manifest.json")))
+    }
+}
+
+impl<R: Remote> Remote for Mounted<R> {
+    fn list(&mut self, dir: &str) -> Result<Option<Vec<Entry>>, Error> {
+        if dir.is_empty() {
+            // The folder itself; it changes with every look, so it is always listed
+            self.inner.list("")?.ok_or(Error::NotFound)?;
+            self.listed += 1;
+            return Ok(Some(vec![Entry {
+                path: self.name.clone(),
+                is_dir: true,
+                etag: format!("listed-{}", self.listed),
+            }]));
+        }
+        let inner = self.map(dir)?;
+        let prefix = self.name.clone();
+        Ok(self.inner.list(&inner)?.map(|entries| {
+            entries
+                .into_iter()
+                .map(|e| Entry {
+                    path: format!("{prefix}/{}", e.path),
+                    ..e
+                })
+                .collect()
+        }))
+    }
+
+    fn get(&mut self, path: &str) -> Result<(Vec<u8>, String), Error> {
+        let path = self.map(path)?;
+        self.inner.get(&path)
+    }
+
+    fn put(&mut self, path: &str, data: &[u8], expect: Expect<'_>) -> Result<String, Error> {
+        let path = self.map(path)?;
+        self.inner.put(&path, data, expect)
+    }
+
+    fn mkdir(&mut self, path: &str) -> Result<(), Error> {
+        let path = self.map(path)?;
+        if path.is_empty() {
+            return Ok(());
+        }
+        self.inner.mkdir(&path)
+    }
+
+    /// Deleting the notebook itself leaves the share (the owner keeps it).
+    fn delete(&mut self, path: &str, etag: Option<&str>) -> Result<(), Error> {
+        let path = self.map(path)?;
+        self.inner.delete(&path, etag)
+    }
+}
+
 /// Revokes the app password on the server (when disconnecting).
 pub fn revoke(account: &Account) -> Result<(), Error> {
     let client = Client::new(account.pinned_cert.clone());
@@ -511,7 +811,9 @@ impl WebDav {
         root.path_segments_mut()
             .map_err(|_| Error::Other(account.server.clone()))?
             .pop_if_empty()
-            .extend(["remote.php", "dav", "files", &account.user_id, folder, ""]);
+            .extend(["remote.php", "dav", "files", &account.user_id])
+            .extend(folder.split('/').filter(|part| !part.is_empty()))
+            .push("");
         Ok(Self {
             client: Client::new(account.pinned_cert.clone()),
             root,

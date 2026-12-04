@@ -59,6 +59,11 @@ pub(super) fn render_dialogs(
         });
     }
 
+    // Share a notebook through Nextcloud (Issue #69)
+    if let Some(id) = state.sharing_notebook.clone() {
+        share_dialog(ctx, state, &id, actions);
+    }
+
     // 3a. Volltext-Suche (Strg+F)
     if state.is_search_open {
         let width = dialog_width(ctx, state, 440.0);
@@ -332,6 +337,16 @@ pub(super) fn render_dialogs(
                                                         state.renaming_notebook_id = Some(summary.id.clone());
                                                         state.renaming_title_input = summary.title.clone();
                                                     }
+
+                                                    if (state.cloud.account.is_some() || summary.shared_by.is_some())
+                                                        && ui
+                                                            .button(egui::RichText::new("👥").size(16.0))
+                                                            .on_hover_text(t!("Teilen"))
+                                                            .clicked()
+                                                    {
+                                                        state.sharing_notebook = Some(summary.id.clone());
+                                                        state.sharee_query.clear();
+                                                    }
                                                 }
 
                                             let title_area = ui
@@ -354,7 +369,11 @@ pub(super) fn render_dialogs(
                                                 let subtext = if let Some(ref err) = summary.error {
                                                     t!("Fehler: {err}", err = err)
                                                 } else {
-                                                    t!("{count} Seite(n)", count = summary.page_count)
+                                                    let pages = t!("{count} Seite(n)", count = summary.page_count);
+                                                    match share_label(state, summary) {
+                                                        Some(shared) => format!("{pages} · {shared}"),
+                                                        None => pages,
+                                                    }
                                                 };
                                                 ui.label(
                                                     egui::RichText::new(subtext)
@@ -1271,4 +1290,164 @@ pub(super) fn file_picker_dialog(
     if close {
         state.file_picker = None;
     }
+}
+
+/// Who a notebook is shared with, or by whom, for the notebook list.
+fn share_label(state: &UiState, summary: &NotebookSummary) -> Option<String> {
+    if let Some(owner) = &summary.shared_by {
+        return Some(if summary.read_only {
+            t!("👥 von {owner}, nur ansehen", owner = owner).to_string()
+        } else {
+            t!("👥 von {owner}", owner = owner).to_string()
+        });
+    }
+    let names: Vec<&str> = state
+        .cloud
+        .sharing
+        .outgoing
+        .get(&summary.id)?
+        .iter()
+        .map(|(_, name)| name.as_str())
+        .collect();
+    (!names.is_empty()).then(|| t!("👥 mit {names}", names = names.join(", ")).to_string())
+}
+
+/// Sharing a notebook with people or groups on the same Nextcloud server, or seeing who
+/// shared it with me.
+fn share_dialog(ctx: &egui::Context, state: &mut UiState, id: &str, actions: &mut Vec<UiAction>) {
+    let Some(summary) = state
+        .available_notebooks
+        .iter()
+        .find(|s| s.id == id)
+        .cloned()
+    else {
+        state.sharing_notebook = None;
+        return;
+    };
+    let width = dialog_width(ctx, state, 420.0);
+    dialog_window(t!("Notizbuch teilen"), state, false).show(ctx, |ui| {
+        ui.set_width(width);
+        touch_friendly_spacing(ui);
+        if dialog_header(ui, t!("👥 Teilen"), true) {
+            state.sharing_notebook = None;
+            return;
+        }
+        ui.label(egui::RichText::new(&summary.title).strong());
+        ui.add_space(4.0);
+        let gray = egui::Color32::from_gray(160);
+
+        if let Some(owner) = &summary.shared_by {
+            ui.add(
+                egui::Label::new(t!(
+                    "{owner} hat dieses Notizbuch mit dir geteilt. Was du darin schreibst, sehen alle, mit denen es geteilt ist.",
+                    owner = owner
+                ))
+                .wrap(),
+            );
+            if summary.read_only {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(t!("Nur zum Ansehen geteilt: Was du hier änderst, bleibt auf diesem Gerät."))
+                            .color(gray),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add_space(6.0);
+            if ui
+                .button(t!("🚪 Nicht mehr teilen – aus meiner Liste entfernen"))
+                .on_hover_text(t!("Das Notizbuch bleibt bei {owner}", owner = owner))
+                .clicked()
+            {
+                actions.push(UiAction::DeleteNotebook(summary.id.clone()));
+                state.sharing_notebook = None;
+            }
+            return;
+        }
+
+        if state.cloud.account.is_none() {
+            ui.add(
+                egui::Label::new(t!(
+                    "Teilen geht über Nextcloud: zuerst im ☰-Menü unter „Nextcloud“ verbinden."
+                ))
+                .wrap(),
+            );
+            return;
+        }
+
+        let shared_with = state
+            .cloud
+            .sharing
+            .outgoing
+            .get(&summary.id)
+            .cloned()
+            .unwrap_or_default();
+        if shared_with.is_empty() {
+            ui.label(egui::RichText::new(t!("Noch mit niemandem geteilt.")).color(gray));
+        } else {
+            ui.label(t!("Geteilt mit:"));
+            for (share_id, name) in &shared_with {
+                ui.horizontal(|ui| {
+                    ui.label(format!("👤 {name}"));
+                    if ui
+                        .small_button("🗙")
+                        .on_hover_text(t!("Nicht mehr mit {name} teilen", name = name))
+                        .clicked()
+                    {
+                        actions.push(UiAction::Unshare(share_id.clone()));
+                    }
+                });
+            }
+        }
+        ui.add_space(8.0);
+
+        let edit = ui.add(
+            egui::TextEdit::singleline(&mut state.sharee_query)
+                .hint_text(t!("Name oder Gruppe suchen …"))
+                .desired_width(f32::INFINITY)
+                .margin(egui::vec2(8.0, 8.0)),
+        );
+        if edit.changed() {
+            actions.push(UiAction::SearchSharees(state.sharee_query.clone()));
+        }
+        let query = state.sharee_query.trim().to_string();
+        if let Some((asked, found)) = &state.cloud.sharing.sharees {
+            if *asked == query {
+                if found.is_empty() {
+                    ui.label(egui::RichText::new(t!("Niemand gefunden")).color(gray));
+                }
+                for sharee in found {
+                    let already = shared_with.iter().any(|(_, n)| *n == sharee.label);
+                    let label = if sharee.share_type == 1 {
+                        t!("➕ {name} (Gruppe)", name = sharee.label)
+                    } else {
+                        t!("➕ {name}", name = sharee.label)
+                    };
+                    if ui.add_enabled(!already, egui::Button::new(label)).clicked() {
+                        actions.push(UiAction::ShareNotebook {
+                            notebook: summary.id.clone(),
+                            share_with: sharee.share_with.clone(),
+                            share_type: sharee.share_type,
+                        });
+                        state.sharee_query.clear();
+                    }
+                }
+            }
+        }
+        if let Some(message) = &state.cloud.sharing.message {
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(message.as_str()).wrap());
+        }
+        ui.add_space(6.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(t!(
+                    "Alle, mit denen du teilst, können darin schreiben; gleichzeitige Änderungen werden zusammengeführt. Sie brauchen ein Konto auf deinem Nextcloud-Server."
+                ))
+                .size(11.0)
+                .color(gray),
+            )
+            .wrap(),
+        );
+    });
 }

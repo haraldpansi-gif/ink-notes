@@ -225,6 +225,15 @@ pub struct ContextMenu {
     pub page: glam::Vec2,
 }
 
+/// A comment being written: where it goes and its text; `editing` for an existing one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommentDraft {
+    pub page_id: u64,
+    pub at: glam::Vec2,
+    pub text: String,
+    pub editing: Option<u64>,
+}
+
 /// Laufende Bedienung des Lineals.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RulerDrag {
@@ -407,6 +416,36 @@ pub enum UiAction {
     CloudCancel,
     CloudSyncNow,
     CloudDisconnect,
+    /// Look for users and groups to share with (Issue #69)
+    SearchSharees(String),
+    /// Share one of my notebooks with a user (0) or group (1) on the Nextcloud server
+    ShareNotebook {
+        notebook: String,
+        share_with: String,
+        share_type: u8,
+    },
+    /// Stop a share of one of my notebooks
+    Unshare(String),
+    /// Comments pinned to a page (Issue #69)
+    AddComment {
+        page_id: u64,
+        at: glam::Vec2,
+        text: String,
+    },
+    EditComment {
+        page_id: u64,
+        comment_id: u64,
+        text: String,
+    },
+    SetCommentDone {
+        page_id: u64,
+        comment_id: u64,
+        done: bool,
+    },
+    DeleteComment {
+        page_id: u64,
+        comment_id: u64,
+    },
     /// Aktuelle Seite als Bild oder SVG exportieren
     ExportPage(PageExportKind),
     /// Titel einer Seite setzen (leer = entfernen)
@@ -485,6 +524,14 @@ pub struct UiState {
     pub document_modal_rect: Option<egui::Rect>,
     /// A PDF dropped onto the window: insert it here or open it as a new notebook?
     pub dropped_pdf: Option<std::path::PathBuf>,
+    /// Notebook whose share dialog is open, and what is typed to find people (Issue #69)
+    pub sharing_notebook: Option<String>,
+    /// Comment being written or edited, and the comment whose bubble is open (Issue #69)
+    pub comment_draft: Option<CommentDraft>,
+    pub open_comment: Option<(u64, u64)>,
+    /// Others who have the open notebook open, and where (Issue #69)
+    pub presence: Vec<crate::presence::Presence>,
+    pub sharee_query: String,
     /// Volltext-Suche (Strg+F)
     pub is_search_open: bool,
     pub search_focus: bool,
@@ -648,6 +695,11 @@ impl Default for UiState {
             renaming_title_input: String::new(),
             document_modal_rect: None,
             dropped_pdf: None,
+            sharing_notebook: None,
+            comment_draft: None,
+            open_comment: None,
+            presence: Vec::new(),
+            sharee_query: String::new(),
             is_search_open: false,
             search_focus: false,
             search_query: String::new(),
@@ -762,6 +814,9 @@ impl UiState {
         self.is_update_dialog_open = false;
         self.file_picker = None;
         self.dropped_pdf = None;
+        self.sharing_notebook = None;
+        self.comment_draft = None;
+        self.open_comment = None;
     }
 
     /// Blendet das Lineal ein (waagerecht in der Mitte des sichtbaren Blattbereichs) oder aus.
@@ -1340,6 +1395,8 @@ mod tests {
             modified_at: 100,
             status: crate::storage::NotebookStatus::Normal,
             error: None,
+            shared_by: None,
+            read_only: false,
         }];
         state.current_notebook_id = "nb-1".to_string();
         let screen = egui::vec2(412.0, 900.0);
@@ -1364,6 +1421,8 @@ mod tests {
                 modified_at: 100,
                 status: crate::storage::NotebookStatus::Normal,
                 error: None,
+                shared_by: None,
+                read_only: false,
             },
             NotebookSummary {
                 id: "nb-2".to_string(),
@@ -1372,6 +1431,8 @@ mod tests {
                 modified_at: 200,
                 status: crate::storage::NotebookStatus::Normal,
                 error: None,
+                shared_by: None,
+                read_only: false,
             },
         ];
         state.current_notebook_id = "nb-1".to_string();
@@ -1726,6 +1787,8 @@ mod tests {
                     modified_at: 0,
                     status: Default::default(),
                     error: None,
+                    shared_by: None,
+                    read_only: false,
                 })
                 .collect();
             state
@@ -2384,6 +2447,134 @@ mod tests {
             ctx.end_pass().textures_delta.clear();
         }
         actions
+    }
+
+    /// First action that clicking down a column of an area gives.
+    fn first_action_in(
+        ctx: &egui::Context,
+        state: &mut UiState,
+        notebook: &Notebook,
+        rect: egui::Rect,
+        keep: impl Fn(&mut UiState),
+    ) -> Option<UiAction> {
+        let mut y = rect.top() + 4.0;
+        while y < rect.bottom() {
+            let mut x = rect.left() + 8.0;
+            while x < rect.right() {
+                keep(state);
+                let actions = click_at(ctx, state, notebook, egui::pos2(x, y));
+                if let Some(action) = actions.into_iter().next() {
+                    return Some(action);
+                }
+                x += 12.0;
+            }
+            y += 6.0;
+        }
+        None
+    }
+
+    #[test]
+    fn test_comment_pin_opens_and_is_marked_done() {
+        let mut notebook = Notebook::new();
+        let comment = crate::document::Comment::new(
+            "Pia",
+            "Hier fehlt ein Schritt",
+            glam::Vec2::new(800.0, 900.0),
+        );
+        notebook.pages[0].comments.push(comment.clone());
+        let page_id = notebook.pages[0].id;
+        let mut state = UiState::new();
+        state.page_view = Some(PageView {
+            origin: egui::pos2(300.0, 40.0),
+            scale: 0.25,
+        });
+        let ctx = render_frames(&mut state, &notebook, 3);
+        let pin = ctx
+            .memory(|m| m.area_rect(egui::Id::unique(("comment_pin", page_id, comment.id))))
+            .expect("pin shown");
+        // The pin points at the spot of the comment
+        let spot = state.page_view.unwrap().to_screen(comment.position());
+        assert!(
+            (pin.left_bottom() - spot).length() < 1.0,
+            "{pin:?} {spot:?}"
+        );
+
+        click_at(&ctx, &mut state, &notebook, pin.center());
+        assert_eq!(state.open_comment, Some((page_id, comment.id)));
+        // A tap elsewhere closes it again
+        click_at(&ctx, &mut state, &notebook, egui::pos2(5.0, 840.0));
+        assert_eq!(state.open_comment, None);
+        let popup = ctx
+            .memory(|m| m.area_rect(egui::Id::unique("comment_popup")))
+            .expect("bubble open");
+        let action = first_action_in(&ctx, &mut state, &notebook, popup, |s| {
+            s.open_comment = Some((page_id, comment.id))
+        });
+        assert_eq!(
+            action,
+            Some(UiAction::SetCommentDone {
+                page_id,
+                comment_id: comment.id,
+                done: true
+            })
+        );
+    }
+
+    #[test]
+    fn test_writing_a_comment() {
+        let notebook = Notebook::new();
+        let page_id = notebook.pages[0].id;
+        let mut state = UiState::new();
+        state.page_view = Some(PageView {
+            origin: egui::pos2(300.0, 40.0),
+            scale: 0.25,
+        });
+        let at = glam::Vec2::new(400.0, 500.0);
+        state.comment_draft = Some(CommentDraft {
+            page_id,
+            at,
+            text: "Siehe Satz 3.2".into(),
+            editing: None,
+        });
+        let ctx = render_frames(&mut state, &notebook, 3);
+        let editor = ctx
+            .memory(|m| m.area_rect(egui::Id::unique("comment_draft")))
+            .expect("editor shown");
+        // Next to the spot
+        let spot = state.page_view.unwrap().to_screen(at);
+        assert!(editor.min.x >= spot.x && editor.min.y >= spot.y);
+        let draft = state.comment_draft.clone();
+        let action = first_action_in(&ctx, &mut state, &notebook, editor, |s| {
+            s.comment_draft = draft.clone()
+        });
+        assert_eq!(
+            action,
+            Some(UiAction::AddComment {
+                page_id,
+                at,
+                text: "Siehe Satz 3.2".into()
+            })
+        );
+    }
+
+    #[test]
+    fn test_presence_chip_jumps_to_the_page() {
+        let mut notebook = Notebook::new();
+        notebook.add_page(crate::document::PageBackground::Blank);
+        notebook.add_page(crate::document::PageBackground::Blank);
+        let mut state = UiState::new();
+        state.presence = vec![crate::presence::Presence {
+            name: "Pia".into(),
+            device: "tablet".into(),
+            page: notebook.pages[2].id,
+            updated: 0,
+        }];
+        let ctx = render_frames(&mut state, &notebook, 3);
+        let chips = ctx
+            .memory(|m| m.area_rect(egui::Id::unique("presence_chips")))
+            .expect("chips shown");
+        let actions = click_at(&ctx, &mut state, &notebook, chips.center());
+        assert_eq!(actions, vec![UiAction::GoToPage(2)]);
     }
 
     #[test]

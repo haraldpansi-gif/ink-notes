@@ -192,9 +192,10 @@ impl DiskWatch {
             let Some(id) = page_file_id(name) else {
                 continue;
             };
-            let Some(page) = notebook.pages.iter_mut().find(|p| p.id == id) else {
+            let Some(idx) = notebook.pages.iter().position(|p| p.id == id) else {
                 continue;
             };
+            let page = &mut notebook.pages[idx];
             if !page.is_loaded || fresh_pages.contains(&id) {
                 continue;
             }
@@ -204,6 +205,7 @@ impl DiskWatch {
                         let mut reloaded = data.to_page();
                         reloaded.title = reloaded.title.or_else(|| page.title.clone());
                         *page = reloaded;
+                        notebook.claim_stroke_ids(idx);
                         outcome.reloaded_pages += 1;
                     }
                 }
@@ -229,9 +231,13 @@ impl DiskWatch {
             match data {
                 Some(data) => {
                     let of = conflict_copy_of(name).unwrap_or(0);
-                    outcome
-                        .conflict_pages
-                        .push(add_conflict_page(notebook, data, of));
+                    if self.merge_conflict_copy(notebook, of, &path) {
+                        outcome.reloaded_pages += 1;
+                    } else {
+                        outcome
+                            .conflict_pages
+                            .push(add_conflict_page(notebook, data, of));
+                    }
                     // Keep the file, but don't take it over again
                     let _ = fs::rename(&path, path.with_extension("json.imported"));
                 }
@@ -254,6 +260,42 @@ impl DiskWatch {
         }
         self.known = known;
         outcome
+    }
+
+    /// Merges a conflict copy into its page stroke by stroke (Issue #69), with the page as
+    /// we last read or wrote it as common ancestor, and reloads the page. `false` if that
+    /// isn't possible (page not loaded, unknown or of a newer version): then the copy becomes
+    /// a page of its own.
+    fn merge_conflict_copy(&self, notebook: &mut Notebook, of: u64, copy: &Path) -> bool {
+        let Some(idx) = notebook.pages.iter().position(|p| p.id == of) else {
+            return false;
+        };
+        if !notebook.pages[idx].is_loaded {
+            return false;
+        }
+        let ours = match fs::read(self.dir.join(format!("page_{of}.json"))) {
+            Ok(bytes) => bytes,
+            Err(_) => return false,
+        };
+        let Ok(theirs) = fs::read(copy) else {
+            return false;
+        };
+        let base = storage::seen_page(&self.dir, of);
+        let Some(merged) = crate::page_merge::merge_page(base.as_deref(), &ours, &theirs) else {
+            return false;
+        };
+        let Ok(data) = serde_json::from_slice::<PageData>(&merged) else {
+            return false;
+        };
+        if storage::write_merged_page(&self.dir, of, &merged).is_err() {
+            return false;
+        }
+        let page = &mut notebook.pages[idx];
+        let mut reloaded = data.to_page();
+        reloaded.title = reloaded.title.or_else(|| page.title.clone());
+        *page = reloaded;
+        notebook.claim_stroke_ids(idx);
+        true
     }
 
     /// Takes over the page list of a manifest written elsewhere. Returns the ids of pages
@@ -332,6 +374,7 @@ impl DiskWatch {
             loaded.title = loaded.title.or(page.title.take());
             *page = loaded;
             placeholders.remove(&page.id);
+            notebook.claim_stroke_ids(index);
         }
         let layout = manifest.layout;
         *manifest = theirs;
@@ -481,15 +524,16 @@ mod tests {
     }
 
     #[test]
-    fn test_saving_over_a_change_from_another_device_keeps_both() {
+    fn test_saving_over_a_change_from_another_device_merges_both() {
         let dir = tempfile::tempdir().unwrap();
         let (mut notebook, mut manifest) = saved_notebook(dir.path());
         let now = Instant::now();
         let mut watch = DiskWatch::new(dir.path().to_path_buf(), now);
 
-        // Their stroke arrives while a stroke is being drawn here, so the check has to wait
+        // Their stroke arrives while a stroke is being drawn here, so the check has to wait.
+        // Both devices hand out the next id, 2.
         let mut theirs = notebook.current_page().clone();
-        theirs.add_stroke(stroke(5, 300.0));
+        theirs.add_stroke(stroke(2, 300.0));
         write_from_another_device(dir.path(), &theirs);
 
         // The stroke is finished and saved before the check ran
@@ -497,24 +541,33 @@ mod tests {
         notebook.next_stroke_id = 3;
         storage::save_page(dir.path(), &PageData::from(notebook.current_page())).unwrap();
 
-        // Ours is in the page file, theirs next to it
-        let saved = storage::load_page(dir.path(), 1).unwrap();
-        let ids: Vec<u64> = saved.strokes.iter().map(|s| s.id).collect();
-        assert_eq!(ids, vec![1, 2]);
-        assert_eq!(conflict_copies(dir.path()).len(), 1);
-
-        // The check turns their version into a page of its own
-        let outcome = watch.check(&mut notebook, &mut manifest, now);
-        assert_eq!(outcome.conflict_pages.len(), 1);
-        assert_eq!(notebook.pages.len(), 2);
-        assert_eq!(notebook.pages[0].strokes.len(), 2);
-        assert_eq!(notebook.pages[1].strokes.len(), 2);
+        // Both are in the page file, theirs under a new id; no conflict copy
+        let saved = storage::peek_page(dir.path(), 1).unwrap();
+        let strokes: Vec<(u64, f32)> = saved
+            .strokes
+            .iter()
+            .map(|s| (s.id, s.samples[0].y))
+            .collect();
+        assert_eq!(strokes, vec![(1, 100.0), (3, 300.0), (2, 200.0)]);
         assert!(conflict_copies(dir.path()).is_empty());
+
+        // Saving again before the check merges again instead of dropping theirs
+        storage::save_page(dir.path(), &PageData::from(notebook.current_page())).unwrap();
+        assert_eq!(storage::peek_page(dir.path(), 1).unwrap().strokes.len(), 3);
+
+        // The check loads the merged page; new strokes get ids above theirs
+        let outcome = watch.check(&mut notebook, &mut manifest, now);
+        assert_eq!(outcome.reloaded_pages, 1);
+        assert!(outcome.conflict_pages.is_empty());
+        assert_eq!(notebook.pages.len(), 1);
+        assert_eq!(notebook.pages[0].strokes.len(), 3);
+        assert_eq!(notebook.next_stroke_id(), 4);
 
         // Saving again is an ordinary save
-        notebook.pages[0].add_stroke(stroke(9, 500.0));
+        notebook.pages[0].add_stroke(stroke(4, 500.0));
         storage::save_page(dir.path(), &PageData::from(&notebook.pages[0])).unwrap();
         assert!(conflict_copies(dir.path()).is_empty());
+        assert_eq!(storage::peek_page(dir.path(), 1).unwrap().strokes.len(), 4);
     }
 
     #[test]
@@ -551,14 +604,44 @@ mod tests {
 
         notebook.pages[index].add_stroke(stroke(8, 400.0));
         storage::save_page(dir.path(), &PageData::from(&notebook.pages[index])).unwrap();
-        assert_eq!(conflict_copies(dir.path()).len(), 1);
+        assert!(conflict_copies(dir.path()).is_empty());
+        let id = notebook.pages[index].id;
+        let saved = storage::peek_page(dir.path(), id).unwrap();
+        let ids: Vec<u64> = saved.strokes.iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec![7, 8]);
 
         // A file never read here but with the content to be saved is no conflict
         let index = notebook.add_page(PageBackground::Blank);
         notebook.pages[index].add_stroke(stroke(9, 300.0));
         write_from_another_device(dir.path(), &notebook.pages[index]);
         storage::save_page(dir.path(), &PageData::from(&notebook.pages[index])).unwrap();
-        assert_eq!(conflict_copies(dir.path()).len(), 1);
+        assert!(conflict_copies(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn test_conflict_copy_is_merged_into_its_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut notebook, mut manifest) = saved_notebook(dir.path());
+        let now = Instant::now();
+        let mut watch = DiskWatch::new(dir.path().to_path_buf(), now);
+
+        // A sync client kept the other device's version next to the page
+        let mut theirs = notebook.current_page().clone();
+        theirs.add_stroke(stroke(2, 300.0));
+        let name = "page_1 (conflicted copy 2026-12-04).json";
+        fs::write(
+            dir.path().join(name),
+            serde_json::to_vec(&PageData::from(&theirs)).unwrap(),
+        )
+        .unwrap();
+
+        let outcome = watch.check(&mut notebook, &mut manifest, now);
+        assert!(outcome.conflict_pages.is_empty(), "{outcome:?}");
+        assert_eq!(outcome.reloaded_pages, 1);
+        assert_eq!(notebook.pages.len(), 1);
+        assert_eq!(notebook.pages[0].strokes.len(), 2);
+        assert_eq!(storage::peek_page(dir.path(), 1).unwrap().strokes.len(), 2);
+        assert!(dir.path().join(format!("{name}.imported")).exists());
     }
 
     /// Writes the manifest the way a sync client does: behind the back of `storage`.
@@ -697,6 +780,7 @@ mod tests {
 
     #[test]
     fn test_conflict_copy_becomes_a_page() {
+        // Its strokes can't be told apart by their ids (both are 1), so it can't be merged
         let dir = tempfile::tempdir().unwrap();
         let (mut notebook, mut manifest) = saved_notebook(dir.path());
         notebook.add_page(PageBackground::Blank);

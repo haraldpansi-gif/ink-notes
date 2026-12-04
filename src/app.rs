@@ -91,6 +91,8 @@ struct AppState {
     pdf_renderer: PdfRenderService,
     notebook_lock: Option<storage::NotebookLock>,
     disk_watch: DiskWatch,
+    /// This device's presence in a shared notebook (Issue #69)
+    presence: crate::presence::PresenceWriter,
     start_time: Instant,
     cursor_screen_pos: (f32, f32),
     is_drawing: bool,
@@ -844,6 +846,7 @@ impl AppState {
             pdf_renderer,
             notebook_lock,
             disk_watch,
+            presence: Default::default(),
             start_time,
             cursor_screen_pos,
             is_drawing,

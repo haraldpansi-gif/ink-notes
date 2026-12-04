@@ -216,7 +216,16 @@ impl StrokeData {
 /// - Version 8: Seitengröße je Seite (`size` in Seite und Manifest), Querformat für Folien.
 /// - Version 9: endlose Notizbücher (`layout: "Endless"` im Manifest, eine Seite mit
 ///   `document::ENDLESS_PAGE_SIZE`). Ältere Versionen würden sie als riesige Seite öffnen.
+/// - Version 10: comments on pages (`comments` in the page, Issue #69). Only pages with
+///   comments are written as version 10, so older versions still open all other pages and
+///   leave pages with comments alone instead of dropping them.
 pub const CURRENT_FORMAT_VERSION: u32 = 9;
+
+/// Version of a page with comments.
+pub const COMMENTS_FORMAT_VERSION: u32 = 10;
+
+/// Highest version of a page this app reads (manifests are still version 9).
+pub const SUPPORTED_FORMAT_VERSION: u32 = COMMENTS_FORMAT_VERSION;
 
 /// Standardwert für ältere Dateien ohne explizite Formatversion (Legacy v0).
 pub fn legacy_format_version() -> u32 {
@@ -250,6 +259,9 @@ pub struct PageData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<[f32; 2]>,
     pub strokes: Vec<StrokeData>,
+    /// Notes pinned to the page (version 10, Issue #69)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<crate::document::Comment>,
 }
 
 /// Gespeicherte Seitengröße: `None` für DIN A4 hoch.
@@ -274,7 +286,11 @@ pub fn page_size_from(stored: Option<[f32; 2]>) -> glam::Vec2 {
 impl From<&Page> for PageData {
     fn from(page: &Page) -> Self {
         Self {
-            format_version: CURRENT_FORMAT_VERSION,
+            format_version: if page.comments.is_empty() {
+                CURRENT_FORMAT_VERSION
+            } else {
+                COMMENTS_FORMAT_VERSION
+            },
             id: page.id,
             background: page.background,
             pdf_background: page.pdf_background.clone(),
@@ -283,6 +299,7 @@ impl From<&Page> for PageData {
             outline_level: page.outline_level,
             size: stored_size(page.size),
             strokes: page.strokes.iter().map(StrokeData::from).collect(),
+            comments: page.comments.clone(),
         }
     }
 }
@@ -295,6 +312,7 @@ impl PageData {
         page.title = self.title.clone();
         page.bookmarked = self.bookmarked;
         page.outline_level = self.outline_level;
+        page.comments = self.comments.clone();
         for stroke_data in &self.strokes {
             page.strokes.push(stroke_data.to_stroke());
         }
@@ -873,20 +891,23 @@ pub fn quarantine_corrupted_page(notebook_dir: &Path, page_id: u64) -> Result<Pa
 /// The file may have been changed behind our back since this process last read or wrote it:
 /// by the built-in sync or a sync client that brought a change from another device, before
 /// `disk_watch` got to take it over (it waits while something is being drawn or is unsaved).
-/// Overwriting it would silently drop that change. So, as the sync does for a page changed on
-/// both sides, their version is kept as a conflict copy next to the page (`disk_watch` turns
-/// it into a page of its own); if we have nothing new ourselves, their version simply stays.
+/// Overwriting it would silently drop that change. So both versions are merged stroke by
+/// stroke, with the version we last read or wrote as common ancestor (`page_merge`, Issue
+/// #69); `disk_watch` then loads the merged page. Only if they can't be merged (e.g. theirs
+/// comes from a newer app version) is theirs kept as a conflict copy next to the page, which
+/// `disk_watch` turns into a page of its own. If we have nothing new ourselves, their version
+/// simply stays.
 pub fn save_page(notebook_dir: &Path, page: &PageData) -> Result<(), StorageError> {
     let path = notebook_dir.join(format!("page_{}.json", page.id));
     let bytes = serde_json::to_vec(page)?;
-    let ours = file_hash(&bytes);
     let key = seen_key(&path);
+    let mut merged = None;
 
     if let Ok(theirs) = fs::read(&path) {
-        let seen = seen_files().get(&key).copied();
+        let seen = seen_files().get(&key).cloned();
         let their_page = serde_json::from_slice::<PageData>(&theirs).ok();
-        if seen != Some(file_hash(&theirs)) && theirs != bytes {
-            if seen == Some(ours) {
+        if seen.as_ref() != Some(&theirs) && theirs != bytes {
+            if seen.as_ref() == Some(&bytes) {
                 // Nothing changed here since we last read or wrote the page
                 return Ok(());
             }
@@ -894,10 +915,13 @@ pub fn save_page(notebook_dir: &Path, page: &PageData) -> Result<(), StorageErro
                 let mut their_page = their_page.clone();
                 their_page.format_version = page.format_version;
                 their_page != *page
-            });
+            }) || their_page.is_none();
             if differs {
-                // Fails rather than overwrites: the caller tries again
-                write_conflict_copy(notebook_dir, page.id, &theirs)?;
+                merged = crate::page_merge::merge_page(seen.as_deref(), &bytes, &theirs);
+                if merged.is_none() && their_page.is_some() {
+                    // Fails rather than overwrites: the caller tries again
+                    write_conflict_copy(notebook_dir, page.id, &theirs)?;
+                }
             }
         }
         let bak_path = notebook_dir.join(format!("page_{}.json.v0.bak", page.id));
@@ -905,22 +929,37 @@ pub fn save_page(notebook_dir: &Path, page: &PageData) -> Result<(), StorageErro
             let _ = fs::copy(&path, &bak_path);
         }
     }
-    atomic_write_file(&path, &bytes)?;
-    seen_files().insert(key, ours);
+    atomic_write_file(&path, merged.as_ref().unwrap_or(&bytes))?;
+    // Ours, not the merged file: the page in memory does not contain their part until
+    // `disk_watch` has loaded it, so the next save has to merge it in again
+    seen_files().insert(key, bytes);
     Ok(())
 }
 
-type FileHash = [u8; 32];
+/// Writes a page file that was merged outside of [`save_page`] (a conflict copy taken over by
+/// `disk_watch`) and that the page in memory is reloaded from right after.
+pub fn write_merged_page(
+    notebook_dir: &Path,
+    page_id: u64,
+    bytes: &[u8],
+) -> Result<(), StorageError> {
+    let path = notebook_dir.join(format!("page_{page_id}.json"));
+    atomic_write_file(&path, bytes)?;
+    seen_files().insert(seen_key(&path), bytes.to_vec());
+    Ok(())
+}
 
-fn file_hash(bytes: &[u8]) -> FileHash {
-    use sha2::Digest;
-    sha2::Sha256::digest(bytes).into()
+/// Content of a page file as this process last read or wrote it, the common ancestor for
+/// merging a change from elsewhere.
+pub fn seen_page(notebook_dir: &Path, page_id: u64) -> Option<Vec<u8>> {
+    let path = notebook_dir.join(format!("page_{page_id}.json"));
+    seen_files().get(&seen_key(&path)).cloned()
 }
 
 /// Content of the page files as this process last read or wrote them (see [`save_page`]).
-fn seen_files() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, FileHash>> {
+fn seen_files() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, Vec<u8>>> {
     static SEEN: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<PathBuf, FileHash>>,
+        std::sync::Mutex<std::collections::HashMap<PathBuf, Vec<u8>>>,
     > = std::sync::OnceLock::new();
     SEEN.get_or_init(Default::default)
         .lock()
@@ -961,8 +1000,23 @@ fn write_conflict_copy(notebook_dir: &Path, page_id: u64, content: &[u8]) -> io:
     Ok(path)
 }
 
-/// Lädt eine Seite aus `page_<id>.json`.
+/// Lädt eine Seite aus `page_<id>.json`, um sie ins offene Notizbuch zu übernehmen: Ihr
+/// Inhalt wird die gemeinsame Basis für das Zusammenführen beim nächsten Speichern (see
+/// [`save_page`]). Nur zum Lesen [`peek_page`] nehmen.
 pub fn load_page(notebook_dir: &Path, page_id: u64) -> Result<PageData, StorageError> {
+    let (data, bytes) = read_page_file(notebook_dir, page_id)?;
+    let path = notebook_dir.join(format!("page_{page_id}.json"));
+    seen_files().insert(seen_key(&path), bytes);
+    Ok(data)
+}
+
+/// Reads a page without taking it over (search, handwriting recognition, tests): the base for
+/// merging stays as it is.
+pub fn peek_page(notebook_dir: &Path, page_id: u64) -> Result<PageData, StorageError> {
+    read_page_file(notebook_dir, page_id).map(|(data, _)| data)
+}
+
+fn read_page_file(notebook_dir: &Path, page_id: u64) -> Result<(PageData, Vec<u8>), StorageError> {
     let path = notebook_dir.join(format!("page_{page_id}.json"));
     if !path.exists() {
         return Err(StorageError::PageNotFound(page_id));
@@ -983,15 +1037,14 @@ pub fn load_page(notebook_dir: &Path, page_id: u64) -> Result<PageData, StorageE
         }
     };
 
-    if page_data.format_version > CURRENT_FORMAT_VERSION {
+    if page_data.format_version > SUPPORTED_FORMAT_VERSION {
         return Err(StorageError::UnsupportedVersion {
             found: page_data.format_version,
-            supported: CURRENT_FORMAT_VERSION,
+            supported: SUPPORTED_FORMAT_VERSION,
         });
     }
 
-    seen_files().insert(seen_key(&path), file_hash(json_str.as_bytes()));
-    Ok(page_data)
+    Ok((page_data, json_str.into_bytes()))
 }
 
 /// Speichert ein gesamtes Notebook synchron auf die Festplatte (z. B. initial oder beim Flush).
@@ -1128,6 +1181,7 @@ pub fn load_notebook(notebook_dir: &Path) -> Result<(Notebook, NotebookManifest)
         manifest.next_page_id,
     );
     notebook.load_warnings = load_warnings;
+    notebook.claim_stroke_ids(0);
 
     // Die zuletzt geöffnete Seite sofort laden: Sie ist nach dem Start die aktuelle Seite,
     // und ein leerer Platzhalter würde beim Weiterschreiben ihren Inhalt überschreiben.
@@ -1168,6 +1222,7 @@ pub fn ensure_page_loaded(
                 page.outline_level = outline_level;
             }
             notebook.pages[page_idx] = page;
+            notebook.claim_stroke_ids(page_idx);
             Ok(())
         }
         // Angehängt, aber nie gespeichert (noch leer): leere Seite statt Ladefehler
@@ -1313,6 +1368,12 @@ pub struct NotebookSummary {
     pub status: NotebookStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Shared with me through Nextcloud: the owner's name (Issue #69)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_by: Option<String>,
+    /// Shared with me for reading only
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 /// Dateibasierter Lock für ein geöffnetes Notizbuch, um parallele Schreibvorgänge mehrerer Instanzen zu verhindern.
@@ -1482,10 +1543,15 @@ pub fn list_notebooks(base_dir: &Path) -> Vec<NotebookSummary> {
             }
 
             let manifest_path = path.join("manifest.json");
+            // A notebook shared with me is still coming down
+            if crate::cloud_sync::is_shared_folder(dir_name) && !manifest_path.exists() {
+                continue;
+            }
             if manifest_path.exists() {
                 match load_manifest(&path) {
                     Ok(manifest) => {
                         let page_count = manifest.page_ids().len();
+                        let share = crate::cloud_sync::ShareMarker::load(&path);
                         list.push(NotebookSummary {
                             id: manifest.id,
                             title: manifest.title,
@@ -1493,6 +1559,8 @@ pub fn list_notebooks(base_dir: &Path) -> Vec<NotebookSummary> {
                             modified_at: manifest.modified_at,
                             status: NotebookStatus::Normal,
                             error: None,
+                            read_only: share.as_ref().is_some_and(|s| s.read_only),
+                            shared_by: share.map(|s| s.owner_name),
                         });
                     }
                     Err(err) => {
@@ -1511,6 +1579,8 @@ pub fn list_notebooks(base_dir: &Path) -> Vec<NotebookSummary> {
                             modified_at,
                             status: NotebookStatus::Damaged,
                             error: Some(err.to_string()),
+                            shared_by: None,
+                            read_only: false,
                         });
                     }
                 }
@@ -1530,6 +1600,8 @@ pub fn list_notebooks(base_dir: &Path) -> Vec<NotebookSummary> {
                     modified_at,
                     status: NotebookStatus::Damaged,
                     error: Some(t!("Keine manifest.json vorhanden").to_string()),
+                    shared_by: None,
+                    read_only: false,
                 });
             }
         }
@@ -1913,6 +1985,9 @@ pub fn load_all_pages(notebook_dir: &Path, notebook: &mut Notebook) -> Result<()
             };
             page.title = page.title.take().or(title);
         }
+    }
+    for idx in 0..notebook.pages.len() {
+        notebook.claim_stroke_ids(idx);
     }
     Ok(())
 }
@@ -2558,7 +2633,7 @@ mod tests {
 
         // Written by a newer version: read-only, and the user is told
         let mut data = PageData::from(&Page::new(first, PageBackground::Blank));
-        data.format_version = CURRENT_FORMAT_VERSION + 1;
+        data.format_version = SUPPORTED_FORMAT_VERSION + 1;
         fs::write(&file, serde_json::to_vec(&data).unwrap()).unwrap();
         let (nb, _) = load_notebook(&dir).unwrap();
         assert!(nb.pages[0].is_readonly());
@@ -2985,6 +3060,41 @@ mod tests {
             compact_bytes.len() * 2 <= pretty_bytes.len(),
             "Kompaktes JSON spart mind. 50% Whitespace"
         );
+    }
+
+    #[test]
+    fn test_comments_are_saved_and_only_their_pages_are_version_10() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut notebook = Notebook::new();
+        notebook.add_page(PageBackground::Blank);
+        let comment = crate::document::Comment::new(
+            "Pia",
+            "Hier fehlt ein Schritt",
+            glam::Vec2::new(10.0, 20.0),
+        );
+        notebook.pages[1].comments.push(comment.clone());
+        let mut manifest = NotebookManifest::new("nb", "Mathe");
+        save_notebook(dir.path(), &notebook, &mut manifest).unwrap();
+
+        let plain = peek_page(dir.path(), notebook.pages[0].id).unwrap();
+        assert_eq!(plain.format_version, CURRENT_FORMAT_VERSION);
+        let raw = fs::read_to_string(
+            dir.path()
+                .join(format!("page_{}.json", notebook.pages[0].id)),
+        )
+        .unwrap();
+        assert!(!raw.contains("comments"));
+        let with = peek_page(dir.path(), notebook.pages[1].id).unwrap();
+        assert_eq!(with.format_version, COMMENTS_FORMAT_VERSION);
+        assert_eq!(with.comments, vec![comment.clone()]);
+        assert_eq!(
+            load_manifest(dir.path()).unwrap().format_version,
+            CURRENT_FORMAT_VERSION
+        );
+
+        let (mut reloaded, _) = load_notebook(dir.path()).unwrap();
+        load_all_pages(dir.path(), &mut reloaded).unwrap();
+        assert_eq!(reloaded.pages[1].comments, vec![comment]);
     }
 
     /// Hilfsfunktion: Seite mit einem einzelnen Strich.

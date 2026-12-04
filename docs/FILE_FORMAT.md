@@ -2,7 +2,7 @@
 
 **English** · [Deutsch](FILE_FORMAT.de.md)
 
-This document describes where and how ink-notes stores notebooks, and the versions of the file format. The current version is **9**.
+This document describes where and how ink-notes stores notebooks, and the versions of the file format. The current version is **9**; pages with comments are version **10**.
 
 ---
 
@@ -22,7 +22,11 @@ This document describes where and how ink-notes stores notebooks, and the versio
 │   │   │   ├── <sha256>.png
 │   │   │   └── <sha256>.pdf
 │   │   ├── .opened_by.json            device that has the notebook open (see below)
+│   │   ├── presence_<hash>.json       who has a shared notebook open, on which page
+│   │   ├── .share.json                only in notebooks shared with me: owner (not synced)
 │   │   └── .lock                      lock file while the notebook is open
+│   ├── @share-<id>/                   a notebook someone shared with me (Nextcloud)
+│   ├── .sync-base/                    pages as of the last Nextcloud sync, by hash
 │   └── .trash/                        deleted notebooks (<id>_<timestamp>)
 └── recovery/                          emergency backups of unsaved pages
 
@@ -154,6 +158,19 @@ Possible shapes: `Line { start, end }`, `Arrow { start, end, double }`, `Circle 
 - `font`: `Sans` (Ubuntu Light) or `Mono` (Hack)
 - `wrap_width`: wrap width in page units; the corners map the box of this width (and the height of the laid-out text), rotation and scaling are contained in the corners
 
+### 3.2 Comments (`comments`, version 10)
+
+Notes pinned to a spot on the page, not part of the ink (Issue #69). The field is left out when there are none; only a page with comments is written as version 10, so older app versions open every other page and leave pages with comments alone (read-only) instead of dropping them.
+
+```json
+"comments": [{ "id": 4837261904123, "author": "Pia", "created": 1796500000,
+               "x": 800.0, "y": 900.0, "text": "A step is missing here", "done": false }]
+```
+
+- `id`: random (below 2^53), so comments made at the same time on two devices never share one
+- `author`: display name in Nextcloud, otherwise the device name; `created`: UNIX time
+- `x`, `y`: the spot in page units (the bubble's tip); `done`: marked as done (left out when false)
+
 ---
 
 ## 4. Safe saving
@@ -176,8 +193,9 @@ A deleted page disappears from `manifest.json`; its file `page_<id>.json` stays 
 If the notebooks are kept in a folder synced by Nextcloud, Google Drive, Syncthing or similar:
 - `.opened_by.json` (`{"device": "<host name>", "since": <unix time>}`) is written when a notebook is opened and removed when it is closed. A marker from another device leads to a warning; the lock file `.lock` only protects against a second instance on the same computer.
 - While all local changes are saved, the app checks the folder every 3 seconds (and when the window gets the focus). Changed page files are reloaded, a changed `manifest.json` brings in new, removed or reordered pages and titles.
-- Conflict copies of sync clients (`page_<id> (….json`, `page_<id>_….json`, `page_<id>.sync-conflict-….json`) are added as new pages after the original and renamed to `<name>.imported`.
-- Before the app overwrites a page file that changed since it last read or wrote it, it keeps the content found there as `page_<id> (conflict <unix time>).json`, unless it has no changes of its own (then the file is left as it is).
+- **Merging pages** (Issue #69): before the app overwrites a page file that changed since it last read or wrote it, it merges both versions object by object, with the content it last read or wrote as common ancestor. Strokes and comments are compared by `id`: added on one side → kept, after the object they followed; removed on one side and unchanged on the other → removed; changed on one side → that version; changed on both → ours; removed on one side, changed on the other → kept. Both devices hand out stroke ids from the same counter, so the same id added on both sides with different content gets a new id above all ids of the page on their side; when loading a page, the app raises `next_stroke_id` past its ids. Page fields (title, background, …) are merged like the manifest. If it has no changes of its own, the file is left as it is.
+- Conflict copies of sync clients (`page_<id> (….json`, `page_<id>_….json`, `page_<id>.sync-conflict-….json`) are merged into their page the same way and renamed to `<name>.imported`. A copy that can't be merged (from a newer version, or with strokes that share an id) becomes a new page after the original, as does a page file the app can't merge (it is then kept as `page_<id> (conflict <unix time>).json`).
+- **Presence** in shared notebooks: `presence_<hash of the device name>.json` (`{"name", "device", "page": <page id>, "updated": <unix time>}`) is written when a shared notebook is opened, when the page changes and every 2 minutes, and removed when it is closed; files older than 10 minutes are ignored.
 - The same goes for `manifest.json`, except that the two versions are merged instead of copied: pages added or removed on either side, titles and counters are combined, with the manifest the app last read or wrote as common ancestor.
 
 ### Newer versions
@@ -202,6 +220,7 @@ Before the first save of an unversioned file (version 0), a copy `*.v0.bak` is c
 | 7 | 0.10 | text boxes (`text`) |
 | 8 | 0.11 | page size per page (`size` in page and manifest) |
 | 9 | 0.29 | page arrangement per notebook (`layout` in the manifest), endless notebooks |
+| 10 | 0.52 | comments on pages (`comments`); only pages with comments, manifests stay at 9 |
 
 Each new version only adds things; older files are read without conversion and written with the current version number on the next save.
 

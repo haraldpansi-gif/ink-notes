@@ -2,7 +2,7 @@
 
 [English](FILE_FORMAT.md) · **Deutsch**
 
-Dieses Dokument beschreibt, wo und wie ink-notes Notizbücher speichert, und die Versionen des Dateiformats. Aktuell ist **Version 9**.
+Dieses Dokument beschreibt, wo und wie ink-notes Notizbücher speichert, und die Versionen des Dateiformats. Aktuell ist **Version 9**; Seiten mit Kommentaren haben **Version 10**.
 
 ---
 
@@ -22,7 +22,11 @@ Dieses Dokument beschreibt, wo und wie ink-notes Notizbücher speichert, und die
 │   │   │   ├── <sha256>.png
 │   │   │   └── <sha256>.pdf
 │   │   ├── .opened_by.json            Gerät, auf dem das Notizbuch geöffnet ist (siehe unten)
+│   │   ├── presence_<hash>.json       wer ein geteiltes Notizbuch offen hat, auf welcher Seite
+│   │   ├── .share.json                nur bei mit mir geteilten Notizbüchern: Besitzer (nicht abgeglichen)
 │   │   └── .lock                      Sperrdatei, solange das Notizbuch geöffnet ist
+│   ├── @share-<id>/                   ein Notizbuch, das jemand mit mir geteilt hat (Nextcloud)
+│   ├── .sync-base/                    Seiten wie beim letzten Nextcloud-Abgleich, nach Hash
 │   └── .trash/                        gelöschte Notizbücher (<id>_<zeitstempel>)
 └── recovery/                          Notfall-Sicherungen ungespeicherter Seiten
 
@@ -154,6 +158,19 @@ Mögliche Formen: `Line { start, end }`, `Arrow { start, end, double }`, `Circle
 - `font`: `Sans` (Ubuntu Light) oder `Mono` (Hack)
 - `wrap_width`: Umbruchbreite in Seiteneinheiten; die Ecken bilden das Feld dieser Breite (und der Höhe des gesetzten Texts) ab, Drehung und Skalierung stecken in den Ecken
 
+### 3.2 Kommentare (`comments`, Version 10)
+
+An eine Stelle der Seite geheftete Notizen, nicht Teil der Schrift (Issue #69). Ohne Kommentare fehlt das Feld; nur eine Seite mit Kommentaren wird als Version 10 geschrieben, so öffnen ältere App-Versionen alle anderen Seiten und lassen Seiten mit Kommentaren in Ruhe (schreibgeschützt), statt sie zu verlieren.
+
+```json
+"comments": [{ "id": 4837261904123, "author": "Pia", "created": 1796500000,
+               "x": 800.0, "y": 900.0, "text": "Hier fehlt ein Schritt", "done": false }]
+```
+
+- `id`: zufällig (unter 2^53), damit gleichzeitig auf zwei Geräten angelegte Kommentare nie dieselbe haben
+- `author`: Anzeigename in Nextcloud, sonst der Gerätename; `created`: Unix-Zeit
+- `x`, `y`: die Stelle in Seiteneinheiten (Spitze der Sprechblase); `done`: als erledigt markiert (fehlt, wenn false)
+
 ---
 
 ## 4. Sicherheit beim Speichern
@@ -176,8 +193,9 @@ Eine gelöschte Seite verschwindet aus `manifest.json`; ihre Datei `page_<id>.js
 Liegen die Notizbücher in einem Ordner, den Nextcloud, Google Drive, Syncthing o. Ä. abgleichen:
 - `.opened_by.json` (`{"device": "<Rechnername>", "since": <Unix-Zeit>}`) wird beim Öffnen eines Notizbuchs geschrieben und beim Schließen entfernt. Eine Markierung eines anderen Geräts führt zu einer Warnung; die Sperrdatei `.lock` schützt nur vor einer zweiten Instanz auf demselben Rechner.
 - Solange alle lokalen Änderungen gespeichert sind, prüft die App den Ordner alle 3 Sekunden (und wenn das Fenster den Fokus bekommt). Geänderte Seitendateien werden neu geladen, ein geändertes `manifest.json` bringt neue, entfernte oder umsortierte Seiten und Titel mit.
-- Konfliktkopien der Sync-Clients (`page_<id> (….json`, `page_<id>_….json`, `page_<id>.sync-conflict-….json`) werden als neue Seiten hinter dem Original eingefügt und in `<name>.imported` umbenannt.
-- Bevor die App eine Seitendatei überschreibt, die sich seit ihrem letzten Lesen oder Schreiben geändert hat, sichert sie den vorgefundenen Inhalt als `page_<id> (conflict <Unix-Zeit>).json` – außer sie hat selbst nichts geändert (dann bleibt die Datei, wie sie ist).
+- **Seiten zusammenführen** (Issue #69): Bevor die App eine Seitendatei überschreibt, die sich seit ihrem letzten Lesen oder Schreiben geändert hat, führt sie beide Fassungen Objekt für Objekt zusammen, mit dem zuletzt gelesenen oder geschriebenen Inhalt als gemeinsamem Vorgänger. Striche und Kommentare werden über ihre `id` verglichen: auf einer Seite hinzugefügt → bleibt, hinter dem Objekt, auf das es dort folgte; auf einer Seite entfernt und auf der anderen unverändert → entfernt; auf einer Seite geändert → diese Fassung; auf beiden geändert → die eigene; auf einer entfernt, auf der anderen geändert → bleibt. Beide Geräte vergeben Strich-IDs aus demselben Zähler; dieselbe auf beiden Seiten neu vergebene ID mit verschiedenem Inhalt bekommt deshalb auf ihrer Seite eine neue ID über allen IDs der Seite, und beim Laden einer Seite setzt die App `next_stroke_id` über deren IDs. Seitenfelder (Titel, Hintergrund, …) werden wie das Manifest zusammengeführt. Hat sie selbst nichts geändert, bleibt die Datei, wie sie ist.
+- Konfliktkopien der Sync-Clients (`page_<id> (….json`, `page_<id>_….json`, `page_<id>.sync-conflict-….json`) werden genauso in ihre Seite eingearbeitet und in `<name>.imported` umbenannt. Eine Kopie, die sich nicht zusammenführen lässt (aus einer neueren Version oder mit Strichen gleicher ID), wird eine neue Seite hinter dem Original, ebenso eine Seitendatei, die die App nicht zusammenführen kann (sie bleibt dann als `page_<id> (conflict <Unix-Zeit>).json` erhalten).
+- **Anwesenheit** in geteilten Notizbüchern: `presence_<Hash des Gerätenamens>.json` (`{"name", "device", "page": <Seiten-ID>, "updated": <Unix-Zeit>}`) wird beim Öffnen eines geteilten Notizbuchs, beim Seitenwechsel und alle 2 Minuten geschrieben und beim Schließen entfernt; Dateien älter als 10 Minuten zählen nicht.
 - Dasselbe gilt für `manifest.json`, nur werden die beiden Fassungen zusammengeführt statt kopiert: Auf beiden Seiten hinzugefügte oder entfernte Seiten, Titel und Zähler werden kombiniert, mit dem zuletzt von der App gelesenen oder geschriebenen Manifest als gemeinsamem Vorgänger.
 
 ### Neuere Versionen
@@ -202,6 +220,7 @@ Beim ersten Speichern einer unversionierten Datei (Version 0) wird vorher eine K
 | 7 | 0.10 | Textfelder (`text`) |
 | 8 | 0.11 | Seitengröße je Seite (`size` in Seite und Manifest) |
 | 9 | 0.29 | Seitenanordnung je Notizbuch (`layout` im Manifest), endlose Notizbücher |
+| 10 | 0.52 | Kommentare auf Seiten (`comments`); nur Seiten mit Kommentaren, Manifeste bleiben bei 9 |
 
 Jede neue Version ändert nur Ergänzungen; ältere Dateien werden ohne Umwandlung gelesen und beim nächsten Speichern mit der aktuellen Versionsnummer geschrieben.
 

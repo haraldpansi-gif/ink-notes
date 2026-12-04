@@ -177,6 +177,19 @@ struct PageData {
     height: Pt,
     layers: Vec<LayerData>,
     images: Vec<ImageXObject>,
+    notes: Vec<Note>,
+}
+
+/// A note (text annotation) on a page: a small icon that shows the text when clicked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Note {
+    /// Top left corner of the icon, in points from the bottom left of the page
+    pub x: f32,
+    pub y: f32,
+    pub author: String,
+    pub text: String,
+    /// RGB 0–1
+    pub color: [f32; 3],
 }
 
 struct FontData {
@@ -232,6 +245,7 @@ impl PdfDocumentReference {
                 current_font: None,
             }],
             images: Vec::new(),
+            notes: Vec::new(),
         });
         (PdfPageIndex(doc.pages.len() - 1), PdfLayerIndex(0))
     }
@@ -344,6 +358,14 @@ impl PdfDocumentReference {
             );
             dict.set("Contents", Object::Reference(contents_id));
             dict.set("Resources", Object::Reference(resources_id));
+            if !page.notes.is_empty() {
+                let annots: Vec<Object> = page
+                    .notes
+                    .iter()
+                    .map(|note| Object::Reference(doc.add_object(note_annotation(note))))
+                    .collect();
+                dict.set("Annots", Object::Array(annots));
+            }
             page_ids.push(doc.add_object(dict));
         }
 
@@ -384,6 +406,33 @@ impl PdfDocumentReference {
         doc.save_to(&mut out)?;
         Ok(out)
     }
+}
+
+fn note_annotation(note: &Note) -> Dictionary {
+    const SIZE: f32 = 20.0;
+    let mut dict = Dictionary::new();
+    dict.set("Type", Object::Name(b"Annot".to_vec()));
+    dict.set("Subtype", Object::Name(b"Text".to_vec()));
+    dict.set(
+        "Rect",
+        Object::Array(vec![
+            note.x.into(),
+            (note.y - SIZE).into(),
+            (note.x + SIZE).into(),
+            note.y.into(),
+        ]),
+    );
+    dict.set("Contents", text_string(&note.text));
+    dict.set("T", text_string(&note.author));
+    dict.set("Name", Object::Name(b"Comment".to_vec()));
+    dict.set("Open", Object::Boolean(false));
+    // Printable, not zoomed or rotated with the page
+    dict.set("F", Object::Integer(4 | 8 | 16));
+    dict.set(
+        "C",
+        Object::Array(note.color.iter().map(|&c| Object::Real(c)).collect()),
+    );
+    dict
 }
 
 /// PDF text string: literal for ASCII, otherwise UTF-16BE with byte order mark.
@@ -581,6 +630,11 @@ pub struct PdfPageReference {
 }
 
 impl PdfPageReference {
+    /// Adds a note (comment) to the page.
+    pub fn add_note(&self, note: Note) {
+        self.doc.0.borrow_mut().pages[self.page].notes.push(note);
+    }
+
     pub fn get_layer(&self, layer: PdfLayerIndex) -> PdfLayerReference {
         PdfLayerReference {
             doc: self.doc.clone(),
