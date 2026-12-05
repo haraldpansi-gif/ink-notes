@@ -84,6 +84,11 @@
   </branding>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.52.0" date="2026-12-05">
+      <description>
+        <p>Working together (#69): a page changed on two devices is merged stroke by stroke instead of becoming a conflict copy; notebooks can be shared with Nextcloud users and groups; shared notebooks show who else is in them and on which page; comments can be pinned to a spot on a page and are exported as PDF notes.</p>
+      </description>
+    </release>
     <release version="0.51.0" date="2026-11-30">
       <description>
         <p>The pages of another PDF can be inserted into an open notebook after the current page, from the menu or by dragging the PDF onto the notebook; page titles and bookmarks come along.</p>
