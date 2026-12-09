@@ -84,6 +84,11 @@
   </branding>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.52.1" date="2026-12-09">
+      <description>
+        <p>Shared notebooks (#69): a notebook shared with you and with your group appears once instead of twice; notebooks no longer shared with you go into the trash once closed; the name of the others shows up right away.</p>
+      </description>
+    </release>
     <release version="0.52.0" date="2026-12-05">
       <description>
         <p>Working together (#69): a page changed on two devices is merged stroke by stroke instead of becoming a conflict copy; notebooks can be shared with Nextcloud users and groups; shared notebooks show who else is in them and on which page; comments can be pinned to a spot on a page and are exported as PDF notes.</p>
