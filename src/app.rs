@@ -647,7 +647,7 @@ impl AppState {
         ui_state.storage_dir = storage_base_dir.clone();
         ui_state.storage_dir_custom = ui_settings.storage_dir.is_some();
         // Built-in Nextcloud sync of the storage folder (Issue #49, stage 2)
-        let cloud = crate::cloud_sync::CloudSync::new(storage_base_dir.clone());
+        let cloud = crate::cloud_sync::CloudSync::new(storage_base_dir.clone(), &manifest.id);
         if let Some(warning) = startup_warning {
             refresh_notebooks(&storage_base_dir, &mut ui_state);
             ui_state.set_export_message(warning);

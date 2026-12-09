@@ -25,7 +25,8 @@ Dieses Dokument beschreibt, wo und wie ink-notes Notizbücher speichert, und die
 │   │   ├── presence_<hash>.json       wer ein geteiltes Notizbuch offen hat, auf welcher Seite
 │   │   ├── .share.json                nur bei mit mir geteilten Notizbüchern: Besitzer (nicht abgeglichen)
 │   │   └── .lock                      Sperrdatei, solange das Notizbuch geöffnet ist
-│   ├── @share-<id>/                   ein Notizbuch, das jemand mit mir geteilt hat (Nextcloud)
+│   ├── @share-<Datei-ID>/             ein Notizbuch, das jemand mit mir geteilt hat (Nextcloud; eines je geteiltem
+│   │                                  Ordner, auch wenn mit mir und meiner Gruppe geteilt; nicht mehr geteilt → .trash)
 │   ├── .sync-base/                    Seiten wie beim letzten Nextcloud-Abgleich, nach Hash
 │   └── .trash/                        gelöschte Notizbücher (<id>_<zeitstempel>)
 └── recovery/                          Notfall-Sicherungen ungespeicherter Seiten

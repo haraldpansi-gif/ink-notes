@@ -25,7 +25,8 @@ This document describes where and how ink-notes stores notebooks, and the versio
 │   │   ├── presence_<hash>.json       who has a shared notebook open, on which page
 │   │   ├── .share.json                only in notebooks shared with me: owner (not synced)
 │   │   └── .lock                      lock file while the notebook is open
-│   ├── @share-<id>/                   a notebook someone shared with me (Nextcloud)
+│   ├── @share-<file id>/              a notebook someone shared with me (Nextcloud; one per shared folder,
+│   │                                  also if shared with me and with my group; to .trash when no longer shared)
 │   ├── .sync-base/                    pages as of the last Nextcloud sync, by hash
 │   └── .trash/                        deleted notebooks (<id>_<timestamp>)
 └── recovery/                          emergency backups of unsaved pages

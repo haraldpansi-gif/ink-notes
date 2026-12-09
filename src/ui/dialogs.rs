@@ -1307,7 +1307,7 @@ fn share_label(state: &UiState, summary: &NotebookSummary) -> Option<String> {
         .outgoing
         .get(&summary.id)?
         .iter()
-        .map(|(_, name)| name.as_str())
+        .map(|(_, name, _)| name.as_str())
         .collect();
     (!names.is_empty()).then(|| t!("👥 mit {names}", names = names.join(", ")).to_string())
 }
@@ -1386,9 +1386,9 @@ fn share_dialog(ctx: &egui::Context, state: &mut UiState, id: &str, actions: &mu
             ui.label(egui::RichText::new(t!("Noch mit niemandem geteilt.")).color(gray));
         } else {
             ui.label(t!("Geteilt mit:"));
-            for (share_id, name) in &shared_with {
+            for (share_id, name, group) in &shared_with {
                 ui.horizontal(|ui| {
-                    ui.label(format!("👤 {name}"));
+                    ui.label(format!("{} {name}", if *group { "👥" } else { "👤" }));
                     if ui
                         .small_button("🗙")
                         .on_hover_text(t!("Nicht mehr mit {name} teilen", name = name))
@@ -1417,7 +1417,7 @@ fn share_dialog(ctx: &egui::Context, state: &mut UiState, id: &str, actions: &mu
                     ui.label(egui::RichText::new(t!("Niemand gefunden")).color(gray));
                 }
                 for sharee in found {
-                    let already = shared_with.iter().any(|(_, n)| *n == sharee.label);
+                    let already = shared_with.iter().any(|(_, n, _)| *n == sharee.label);
                     let label = if sharee.share_type == 1 {
                         t!("➕ {name} (Gruppe)", name = sharee.label)
                     } else {

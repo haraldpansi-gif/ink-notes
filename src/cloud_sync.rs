@@ -1119,7 +1119,7 @@ pub struct Sharing {
     /// Notebooks shared with me (local folder name) → owner's display name
     pub incoming: BTreeMap<String, String>,
     /// My notebooks → (share id, name of the user or group)
-    pub outgoing: BTreeMap<String, Vec<(String, String)>>,
+    pub outgoing: BTreeMap<String, Vec<(String, String, bool)>>,
     /// The lists above came from the server (not just empty because not asked yet)
     pub known: bool,
     /// Suggestions for the search in the share dialog: (query, matches)
@@ -1214,13 +1214,18 @@ fn set_status(shared: &SharedState, status: Status) {
 
 impl CloudSync {
     /// Starts syncing `local_dir` if an account is stored.
-    pub fn new(local_dir: PathBuf) -> Self {
+    /// `open_notebook`: the notebook open at startup, known before the first pass, so the
+    /// pass can't move it away while the app loads it.
+    pub fn new(local_dir: PathBuf, open_notebook: &str) -> Self {
         let mut sync = Self {
             shared: Arc::new((
                 Mutex::new(Shared {
                     status: Status::Off,
                     local_dir,
-                    ctx: Context::default(),
+                    ctx: Context {
+                        open_notebook: Some(open_notebook.to_string()),
+                        ..Context::default()
+                    },
                     next_pass: Instant::now(),
                     changed: false,
                     signed_in: None,
@@ -1316,7 +1321,7 @@ impl CloudSync {
             let mut guard = lock(&shared);
             guard.sharing.message = None;
             for list in guard.sharing.outgoing.values_mut() {
-                list.retain(|(id, _)| *id != share_id);
+                list.retain(|(id, ..)| *id != share_id);
             }
         }
         std::thread::spawn(move || {
@@ -1554,7 +1559,7 @@ fn sync_shares(account: &Account, dir: &Path, ctx: &Context, sharing: &mut Shari
     match nextcloud::my_shares(account) {
         Ok(mine) => {
             let prefix = format!("/{}/", nextcloud::REMOTE_FOLDER);
-            let mut outgoing: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+            let mut outgoing: BTreeMap<String, Vec<(String, String, bool)>> = BTreeMap::new();
             for share in mine.into_iter().filter(|s| s.is_folder) {
                 let Some(notebook) = share.path.strip_prefix(&prefix) else {
                     continue;
@@ -1567,10 +1572,11 @@ fn sync_shares(account: &Account, dir: &Path, ctx: &Context, sharing: &mut Shari
                 } else {
                     share.share_with_name.clone()
                 };
-                outgoing
-                    .entry(notebook.to_string())
-                    .or_default()
-                    .push((share.id, name));
+                outgoing.entry(notebook.to_string()).or_default().push((
+                    share.id,
+                    name,
+                    share.share_type == 1,
+                ));
             }
             sharing.outgoing = outgoing;
         }
@@ -1589,9 +1595,13 @@ fn sync_shares(account: &Account, dir: &Path, ctx: &Context, sharing: &mut Shari
     let Some(state_dir) = share_state_dir() else {
         return false;
     };
+    let incoming: Vec<_> = one_share_per_folder(incoming)
+        .into_iter()
+        .map(|(name, share, ids)| (adopt_old_folder(dir, name, &ids, ctx), share))
+        .collect();
+    let current: BTreeSet<String> = incoming.iter().map(|(name, _)| name.clone()).collect();
     let mut names = BTreeMap::new();
-    for share in incoming.into_iter().filter(|s| s.is_folder) {
-        let name = shared_folder_name(&share.id);
+    for (name, share) in incoming {
         let Ok(inner) = nextcloud::WebDav::with_folder(account, &share.path) else {
             continue;
         };
@@ -1601,7 +1611,7 @@ fn sync_shares(account: &Account, dir: &Path, ctx: &Context, sharing: &mut Shari
             continue;
         }
         let state_path = state_dir.join(format!("{name}.json"));
-        let remote_id = format!("{}/{}/share/{}", account.server, account.user_id, share.id);
+        let remote_id = format!("{}/{}/share/{name}", account.server, account.user_id);
         let mut state = SyncState::load(&state_path, dir, &remote_id);
         let share_ctx = Context {
             only: Some(name.clone()),
@@ -1639,8 +1649,103 @@ fn sync_shares(account: &Account, dir: &Path, ctx: &Context, sharing: &mut Shari
             names.insert(name, marker.owner_name);
         }
     }
+    changed |= drop_ended_shares(dir, &current, ctx);
     sharing.incoming = names;
     sharing.known = true;
+    changed
+}
+
+/// The incoming folder shares, one per shared folder with its local name and the ids of all
+/// shares of it: someone in my study group may share a notebook with the group and with me,
+/// which must not give two copies of it (Issue #69). The folder can be written if one of the
+/// shares allows it.
+fn one_share_per_folder(
+    shares: Vec<nextcloud::Share>,
+) -> Vec<(String, nextcloud::Share, Vec<String>)> {
+    let mut by_folder: BTreeMap<String, (nextcloud::Share, Vec<String>)> = BTreeMap::new();
+    for share in shares.into_iter().filter(|s| s.is_folder) {
+        let key = if share.item.is_empty() {
+            share.id.clone()
+        } else {
+            share.item.clone()
+        };
+        match by_folder.get_mut(&key) {
+            Some((best, ids)) => {
+                ids.push(share.id.clone());
+                if share.can_write() && !best.can_write() {
+                    *best = share;
+                }
+            }
+            None => {
+                let ids = vec![share.id.clone()];
+                by_folder.insert(key, (share, ids));
+            }
+        }
+    }
+    by_folder
+        .into_iter()
+        .map(|(key, (share, ids))| (shared_folder_name(&key), share, ids))
+        .collect()
+}
+
+/// Version 0.52.0 named the local folder after the share instead of the shared folder:
+/// such a folder is renamed instead of downloaded a second time. While it's open it keeps
+/// its old name for now. Returns the name to use.
+fn adopt_old_folder(dir: &Path, name: String, share_ids: &[String], ctx: &Context) -> String {
+    let old_folders: Vec<String> = share_ids
+        .iter()
+        .filter(|id| {
+            let old = dir.join(shared_folder_name(id));
+            ShareMarker::load(&old).is_some_and(|m| &m.share_id == *id)
+        })
+        .map(|id| shared_folder_name(id))
+        .filter(|old_name| *old_name != name)
+        .collect();
+    if let Some(open) = old_folders
+        .iter()
+        .find(|old_name| ctx.open_notebook.as_deref() == Some(old_name.as_str()))
+    {
+        return open.clone();
+    }
+    for old_name in old_folders {
+        if !dir.join(&name).exists() && fs::rename(dir.join(&old_name), dir.join(&name)).is_ok() {
+            println!("[Nextcloud] {old_name} → {name}");
+            // Its sync state names the old folder: start over (the files compare equal)
+            if let Some(state_dir) = share_state_dir() {
+                let _ = fs::remove_file(state_dir.join(format!("{old_name}.json")));
+            }
+        }
+    }
+    name
+}
+
+/// Local copies of notebooks that are no longer shared with me (the owner stopped sharing
+/// or deleted it) go into `.trash`, except the open one, which waits until it's closed.
+fn drop_ended_shares(dir: &Path, current: &BTreeSet<String>, ctx: &Context) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    let mut changed = false;
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        let path = entry.path();
+        if !is_shared_folder(&name)
+            || current.contains(&name)
+            || ctx.open_notebook.as_deref() == Some(name.as_str())
+            || ShareMarker::load(&path).is_none()
+        {
+            continue;
+        }
+        if to_trash(dir, &path, &format!("{name}_{}", unix_now())).is_ok() {
+            println!("[Nextcloud] {name}: nicht mehr geteilt, in den Papierkorb");
+            if let Some(state_dir) = share_state_dir() {
+                let _ = fs::remove_file(state_dir.join(format!("{name}.json")));
+            }
+            changed = true;
+        }
+    }
     changed
 }
 
@@ -2461,6 +2566,84 @@ mod tests {
     /// Sharing a notebook between two accounts on a real server (Issue #69): like
     /// `real_server`, with a second account in `INK_NOTES_NEXTCLOUD_TEST2`.
     /// `cargo test --lib real_server_sharing -- --ignored`
+    fn incoming(id: &str, item: &str, permissions: u32) -> nextcloud::Share {
+        nextcloud::Share {
+            id: id.into(),
+            owner: "harald".into(),
+            owner_name: "Harald".into(),
+            path: "/mathe".into(),
+            share_with: "pia".into(),
+            share_with_name: "Pia".into(),
+            share_type: 0,
+            permissions,
+            is_folder: true,
+            item: item.into(),
+        }
+    }
+
+    #[test]
+    fn a_notebook_shared_twice_with_me_is_there_once() {
+        // Shared with my study group (read only) and with me (writable), plus another one
+        let shares = vec![
+            incoming("test-41", "test-700", 1),
+            incoming("test-42", "test-700", 15),
+            incoming("test-43", "test-701", 1),
+        ];
+        let folders = one_share_per_folder(shares);
+        assert_eq!(folders.len(), 2);
+        let (name, share, ids) = &folders[0];
+        assert_eq!(name, "@share-test-700");
+        assert!(share.can_write());
+        assert_eq!(ids, &["test-41".to_string(), "test-42".to_string()]);
+        assert!(!folders[1].1.can_write());
+    }
+
+    #[test]
+    fn old_share_folders_are_renamed_and_ended_shares_trashed() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = |id: &str| ShareMarker {
+            share_id: id.into(),
+            owner: "harald".into(),
+            owner_name: "Harald".into(),
+            read_only: false,
+        };
+        for id in ["test-41", "test-42", "test-50"] {
+            let folder = dir.path().join(shared_folder_name(id));
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("manifest.json"), b"{}").unwrap();
+            storage::atomic_write_json(&folder.join(SHARE_MARKER_FILE), &marker(id)).unwrap();
+        }
+        let ids = ["test-41".to_string(), "test-42".to_string()];
+
+        // The open one keeps its old name for now
+        let open = Context {
+            open_notebook: Some("@share-test-42".into()),
+            ..Context::default()
+        };
+        let name = adopt_old_folder(dir.path(), "@share-test-700".into(), &ids, &open);
+        assert_eq!(name, "@share-test-42");
+
+        // Closed: the first old folder becomes the new one
+        let ctx = Context::default();
+        let name = adopt_old_folder(dir.path(), "@share-test-700".into(), &ids, &ctx);
+        assert_eq!(name, "@share-test-700");
+        assert!(dir.path().join("@share-test-700/manifest.json").exists());
+        assert!(!dir.path().join("@share-test-41").exists());
+
+        // The second copy and the notebook no longer shared go to the trash, my own stays
+        fs::create_dir_all(dir.path().join("mine")).unwrap();
+        let current = BTreeSet::from(["@share-test-700".to_string()]);
+        assert!(drop_ended_shares(dir.path(), &current, &ctx));
+        let mut left: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(left, [".trash", "@share-test-700", "mine"]);
+        assert_eq!(fs::read_dir(dir.path().join(".trash")).unwrap().count(), 2);
+    }
+
     #[test]
     #[ignore]
     fn real_server_sharing() {

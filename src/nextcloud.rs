@@ -461,6 +461,9 @@ pub struct Share {
     /// 1 read, 2 update, 4 create, 8 delete, 16 share
     pub permissions: u32,
     pub is_folder: bool,
+    /// File id of the shared folder: the same for all shares of it, e.g. one with me and one
+    /// with a group I'm in
+    pub item: String,
 }
 
 impl Share {
@@ -486,6 +489,11 @@ impl Share {
             share_type: v["share_type"].as_u64().unwrap_or(0) as u8,
             permissions: v["permissions"].as_u64().unwrap_or(0) as u32,
             is_folder: v["item_type"].as_str() == Some("folder"),
+            item: match &v["item_source"] {
+                serde_json::Value::String(s) => s.clone(),
+                serde_json::Value::Number(n) => n.to_string(),
+                _ => String::new(),
+            },
         })
     }
 }

@@ -78,8 +78,8 @@ pub fn read_others(dir: &Path) -> Vec<Presence> {
 /// Keeps this device's presence file up to date.
 #[derive(Debug, Default)]
 pub struct PresenceWriter {
-    /// Folder, page and time of the last write
-    written: Option<(PathBuf, u64, Instant)>,
+    /// Folder, page, name and time of the last write
+    written: Option<(PathBuf, u64, String, Instant)>,
 }
 
 impl PresenceWriter {
@@ -91,8 +91,9 @@ impl PresenceWriter {
             return self.leave();
         }
         let mut changed = false;
-        if let Some((old_dir, old_page, at)) = &self.written {
-            if old_dir == dir && *old_page == page && at.elapsed() < HEARTBEAT {
+        if let Some((old_dir, old_page, old_name, at)) = &self.written {
+            // The name changes once the Nextcloud display name is known
+            if old_dir == dir && *old_page == page && old_name == name && at.elapsed() < HEARTBEAT {
                 return false;
             }
             if old_dir != dir {
@@ -109,14 +110,14 @@ impl PresenceWriter {
             changed = true;
         }
         // Also on failure: don't try again on every frame
-        self.written = Some((dir.to_path_buf(), page, Instant::now()));
+        self.written = Some((dir.to_path_buf(), page, name.to_string(), Instant::now()));
         changed
     }
 
     /// Removes the presence (notebook closed or no longer shared).
     pub fn leave(&mut self) -> bool {
         match self.written.take() {
-            Some((dir, _, _)) => fs::remove_file(dir.join(own_file_name())).is_ok(),
+            Some((dir, ..)) => fs::remove_file(dir.join(own_file_name())).is_ok(),
             None => false,
         }
     }
@@ -182,6 +183,9 @@ mod tests {
         // Unchanged: nothing to write
         assert!(!writer.update(dir.path(), 1, "Harald", true));
         assert!(writer.update(dir.path(), 2, "Harald", true));
+        // Once the display name is known, the others see it right away
+        assert!(writer.update(dir.path(), 2, "Harald P.", true));
+        assert!(!writer.update(dir.path(), 2, "Harald P.", true));
         let own: Presence =
             serde_json::from_slice(&fs::read(dir.path().join(own_file_name())).unwrap()).unwrap();
         assert_eq!(own.page, 2);
