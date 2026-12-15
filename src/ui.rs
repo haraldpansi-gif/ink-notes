@@ -232,6 +232,7 @@ pub struct CommentDraft {
     pub at: glam::Vec2,
     pub text: String,
     pub editing: Option<u64>,
+    pub focus: bool,
 }
 
 /// Laufende Bedienung des Lineals.
@@ -2535,6 +2536,7 @@ mod tests {
             at,
             text: "Siehe Satz 3.2".into(),
             editing: None,
+            focus: true,
         });
         let ctx = render_frames(&mut state, &notebook, 3);
         let editor = ctx

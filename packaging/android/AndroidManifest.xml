@@ -7,6 +7,8 @@
     android:versionCode="@VERSION_CODE@"
     android:versionName="@VERSION@">
 
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
     <application

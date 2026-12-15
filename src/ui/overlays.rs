@@ -492,6 +492,7 @@ pub(super) fn context_menu(
                         at: menu.page,
                         text: String::new(),
                         editing: None,
+                        focus: true,
                     });
                 }
             })
@@ -1108,6 +1109,7 @@ pub(super) fn comment_pins(
                                 at: comment.position(),
                                 text: comment.text.clone(),
                                 editing: Some(comment.id),
+                                focus: true,
                             });
                             state.open_comment = None;
                         }
@@ -1157,8 +1159,9 @@ pub(super) fn comment_pins(
                         .desired_rows(3)
                         .desired_width(f32::INFINITY),
                 );
-                if draft.text.is_empty() && !edit.has_focus() {
+                if draft.focus {
                     edit.request_focus();
+                    draft.focus = false;
                 }
                 ui.horizontal(|ui| {
                     let text = draft.text.trim().to_string();

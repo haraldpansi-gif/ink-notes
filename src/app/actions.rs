@@ -952,6 +952,12 @@ impl AppState {
                 }
             }
             UiAction::InsertPdfFile(path) => {
+                if self.autosave.is_read_only() {
+                    self.ui_state
+                        .set_export_message(t!("Schreibgeschützt – PDF nicht eingefügt"));
+                    self.window.request_redraw();
+                    return;
+                }
                 finish_text_edit(
                     &mut self.canvas,
                     &mut self.notebook,
@@ -1491,7 +1497,7 @@ impl AppState {
                 self.window.request_redraw();
             }
             UiAction::OpenUrlInBrowser(url) => {
-                let _ = webbrowser::open(&url);
+                let _ = crate::platform::open_url(&url);
             }
             UiAction::SaveUpdaterConfig {
                 server_url,

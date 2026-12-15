@@ -148,9 +148,9 @@ pub fn take_messages() -> (Vec<egui::Event>, Vec<UiAction>) {
 
 /// Runs `f` with the JNI environment and the activity; local references it creates are
 /// freed afterwards.
-fn with_activity(
-    f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<()>,
-) -> Result<(), String> {
+fn with_activity<T>(
+    f: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>,
+) -> Result<T, String> {
     let app = crate::platform::android_app().ok_or("no activity")?;
     // Safety: pointers to the VM and the activity (a global reference) that live as long as
     // the app
@@ -165,6 +165,43 @@ fn with_activity(
         let _ = env.exception_clear();
     }
     result.map_err(|e| e.to_string())
+}
+
+/// Opens a URL in the default browser via `InkActivity.openUrl`.
+pub fn open_url(url: &str) -> Result<(), String> {
+    with_activity(|env, activity| {
+        let jurl = env.new_string(url)?;
+        env.call_method(
+            activity,
+            "openUrl",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&jurl)],
+        )
+        .map(|_| ())
+    })
+}
+
+/// Device name reported by Android (`Settings.Global.DEVICE_NAME` or `Build.MODEL`), cached.
+pub fn device_name() -> Option<String> {
+    static DEVICE_NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    DEVICE_NAME
+        .get_or_init(|| {
+            with_activity(|env, activity| {
+                let obj = env
+                    .call_method(activity, "deviceName", "()Ljava/lang/String;", &[])?
+                    .l()?;
+                if obj.is_null() {
+                    return Ok(None);
+                }
+                let jstr = JString::from(obj);
+                let name: String = env.get_string(&jstr)?.into();
+                let trimmed = name.trim().to_string();
+                Ok((!trimmed.is_empty()).then_some(trimmed))
+            })
+            .ok()
+            .flatten()
+        })
+        .clone()
 }
 
 pub fn show_keyboard(show: bool) {

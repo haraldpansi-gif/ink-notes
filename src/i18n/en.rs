@@ -718,6 +718,7 @@ pub const EN: &[(&str, &str)] = &[
     ("🚪 Nicht mehr teilen – aus meiner Liste entfernen", "🚪 Leave – remove it from my list"),
     ("👥 {name} ist jetzt auch in diesem Notizbuch", "👥 {name} is now in this notebook too"),
     ("Schreibgeschützt – Kommentar nicht gespeichert", "Read-only – comment not saved"),
+    ("Schreibgeschützt – PDF nicht eingefügt", "Read-only – PDF not inserted"),
     ("{text} (erledigt)", "{text} (done)"),
     ("Bearbeiten", "Edit"),
     ("Eine Notiz an diese Stelle heften, z. B. für die anderen in einem geteilten Notizbuch", "Pin a note to this spot, e.g. for the others in a shared notebook"),

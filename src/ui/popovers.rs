@@ -824,6 +824,7 @@ pub(super) fn render_popovers(
                                                     at,
                                                     text: String::new(),
                                                     editing: None,
+                                                    focus: true,
                                                 });
                                             }
                                             delete_page_buttons(ui, state, notebook, actions);

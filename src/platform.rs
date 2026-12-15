@@ -120,6 +120,18 @@ pub fn safe_area_insets() -> [f32; 4] {
     }
 }
 
+/// Opens a URL in the system browser.
+pub fn open_url(url: &str) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        crate::android_bridge::open_url(url)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        webbrowser::open(url).map_err(|e| e.to_string())
+    }
+}
+
 /// Makes an exported file available to the user. Desktop: it already is (the path is
 /// returned). Android: copied to `Download/ink-notes` through the MediaStore (Android 10 and
 /// newer), as other apps can't see the app's own folder; older versions keep it there.

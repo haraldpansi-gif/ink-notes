@@ -102,6 +102,35 @@ public class InkActivity extends NativeActivity {
         });
     }
 
+    /** Opens a URL in the default browser; called from Rust on any thread. */
+    public void openUrl(final String url) {
+        runOnUiThread(() -> {
+            try {
+                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                startActivity(intent);
+            } catch (Exception e) {
+                android.util.Log.w("ink-notes", "openUrl failed", e);
+            }
+        });
+    }
+
+    /** Human-readable name of this device, falling back to the model name. */
+    public String deviceName() {
+        try {
+            String name = android.provider.Settings.Global.getString(
+                    getContentResolver(), android.provider.Settings.Global.DEVICE_NAME);
+            if (name != null) {
+                name = name.trim();
+                if (!name.isEmpty()) {
+                    return name;
+                }
+            }
+        } catch (Exception e) {
+            android.util.Log.w("ink-notes", "deviceName failed", e);
+        }
+        return Build.MODEL != null ? Build.MODEL : "";
+    }
+
     /** Opens the system file dialog for files of this MIME type ("image/*", "*" + "/*"). */
     public void pickFile(final String mimeType) {
         runOnUiThread(() -> {

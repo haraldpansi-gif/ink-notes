@@ -98,6 +98,16 @@ fn is_merged_file(path: &str) -> bool {
 /// Not synced (it starts with a dot).
 const BASE_DIR: &str = ".sync-base";
 
+/// Common-ancestor cache folder: per shared notebook inside `@share-<id>/.sync-base`,
+/// otherwise `.sync-base` at the storage root, so separate sync passes never wipe each
+/// other's cached bases.
+fn base_dir(dir: &Path, only: Option<&str>) -> PathBuf {
+    match only {
+        Some(name) => dir.join(name).join(BASE_DIR),
+        None => dir.join(BASE_DIR),
+    }
+}
+
 /// Local folders of notebooks others shared with me start with this (Issue #69). They are
 /// synced with the shared folder, not with my own `ink-notes`.
 pub const SHARED_PREFIX: &str = "@share-";
@@ -628,9 +638,10 @@ impl Pass<'_> {
     }
 
     fn keep_base(&self, hash: &str, bytes: &[u8]) {
-        let target = self.dir.join(BASE_DIR).join(hash);
+        let base = base_dir(self.dir, self.ctx.only.as_deref());
+        let target = base.join(hash);
         if !target.exists() {
-            let _ = storage::create_secure_dir_all(&self.dir.join(BASE_DIR))
+            let _ = storage::create_secure_dir_all(&base)
                 .and_then(|_| storage::atomic_write_file(&target, bytes));
         }
     }
@@ -638,7 +649,7 @@ impl Pass<'_> {
     /// The common ancestor of a page, if it was kept.
     fn base_of(&self, path: &str) -> Option<Vec<u8>> {
         let hash = &self.state.files.get(path)?.hash;
-        fs::read(self.dir.join(BASE_DIR).join(hash))
+        fs::read(base_dir(self.dir, self.ctx.only.as_deref()).join(hash))
             .ok()
             .filter(|bytes| hash_bytes(bytes) == *hash)
     }
@@ -910,7 +921,10 @@ impl Pass<'_> {
                 // Otherwise it goes up again as new
                 self.state.forget(&notebook);
             } else if there && !here {
-                // Deleted here: on the server too, unless changed there
+                // Deleted here: on the server too, unless changed there (or for a share:
+                // leaving a share deletes the share relationship on the server, never the
+                // owner's files, and never re-downloads it even if read-only or changed there)
+                let is_share = self.ctx.only.as_deref() == Some(notebook.as_str());
                 let theirs: BTreeMap<&String, &String> =
                     remote.files.iter().filter(|(p, _)| under(p)).collect();
                 let known: BTreeMap<&String, &String> = self
@@ -921,7 +935,7 @@ impl Pass<'_> {
                     .map(|(p, s)| (p, &s.etag))
                     .collect();
                 let unchanged = theirs == known;
-                if unchanged && !self.ctx.read_only {
+                if is_share || (unchanged && !self.ctx.read_only) {
                     self.remote.delete(&notebook, None)?;
                     remote.files.retain(|p, _| !under(p));
                     remote.dirs.retain(|p, _| *p != notebook && !under(p));
@@ -1001,7 +1015,7 @@ pub fn run_pass(
                     known.mtime = f.mtime;
                 }
                 // Synced before pages were merged: keep it as common ancestor now
-                if is_page_path(&path) && !dir.join(BASE_DIR).join(&f.hash).exists() {
+                if is_page_path(&path) && !base_dir(dir, only).join(&f.hash).exists() {
                     if let Ok(bytes) = fs::read(local_path(dir, &path)) {
                         if hash_bytes(&bytes) == f.hash {
                             pass.keep_base(&f.hash, &bytes);
@@ -1053,13 +1067,13 @@ pub fn run_pass(
         report, dir_etags, ..
     } = pass;
     state.dirs = dir_etags;
-    forget_old_bases(dir, state);
+    forget_old_bases(dir, only, state);
     Ok(report)
 }
 
-/// Removes kept page contents that no page has any more.
-fn forget_old_bases(dir: &Path, state: &SyncState) {
-    let Ok(entries) = fs::read_dir(dir.join(BASE_DIR)) else {
+/// Removes kept page contents that no page in this scope has any more.
+fn forget_old_bases(dir: &Path, only: Option<&str>, state: &SyncState) {
+    let Ok(entries) = fs::read_dir(base_dir(dir, only)) else {
         return;
     };
     let used: BTreeSet<&str> = state
@@ -1185,6 +1199,7 @@ struct Shared {
     /// was started must end afterwards, although `stop` is `false` again by then.
     generation: u64,
     sharing: Sharing,
+    sharee_seq: u64,
 }
 
 impl Shared {
@@ -1232,6 +1247,7 @@ impl CloudSync {
                     stop: false,
                     generation: 0,
                     sharing: Sharing::default(),
+                    sharee_seq: 0,
                 }),
                 Condvar::new(),
             )),
@@ -1261,14 +1277,26 @@ impl CloudSync {
             return;
         };
         let query = query.trim().to_string();
-        if query.chars().count() < 2 {
-            lock(&self.shared).sharing.sharees = None;
-            return;
-        }
+        let seq = {
+            let mut guard = lock(&self.shared);
+            guard.sharee_seq += 1;
+            if query.chars().count() < 2 {
+                guard.sharing.sharees = None;
+                return;
+            }
+            guard.sharee_seq
+        };
         let shared = self.shared.clone();
         std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            if lock(&shared).sharee_seq != seq {
+                return;
+            }
             let found = nextcloud::search_sharees(&account, &query);
             let mut guard = lock(&shared);
+            if guard.sharee_seq != seq {
+                return;
+            }
             match found {
                 Ok(list) => guard.sharing.sharees = Some((query, list)),
                 Err(err) => guard.sharing.message = Some(err.to_string()),
@@ -1505,7 +1533,7 @@ fn sign_in(
     let client = nextcloud::Client::new(trusted.clone());
     nextcloud::check_server(&client, server)?;
     let flow = nextcloud::start_login(&client, server)?;
-    if webbrowser::open(&flow.login_url).is_err() {
+    if crate::platform::open_url(&flow.login_url).is_err() {
         eprintln!(
             "[Nextcloud] Browser nicht geöffnet, Anmeldung unter {}",
             flow.login_url
@@ -1597,7 +1625,7 @@ fn sync_shares(account: &Account, dir: &Path, ctx: &Context, sharing: &mut Shari
     };
     let incoming: Vec<_> = one_share_per_folder(incoming)
         .into_iter()
-        .map(|(name, share, ids)| (adopt_old_folder(dir, name, &ids, ctx), share))
+        .map(|(name, share, ids)| (adopt_old_folder(dir, name, &ids, ctx, &mut changed), share))
         .collect();
     let current: BTreeSet<String> = incoming.iter().map(|(name, _)| name.clone()).collect();
     let mut names = BTreeMap::new();
@@ -1691,7 +1719,13 @@ fn one_share_per_folder(
 /// Version 0.52.0 named the local folder after the share instead of the shared folder:
 /// such a folder is renamed instead of downloaded a second time. While it's open it keeps
 /// its old name for now. Returns the name to use.
-fn adopt_old_folder(dir: &Path, name: String, share_ids: &[String], ctx: &Context) -> String {
+fn adopt_old_folder(
+    dir: &Path,
+    name: String,
+    share_ids: &[String],
+    ctx: &Context,
+    changed: &mut bool,
+) -> String {
     let old_folders: Vec<String> = share_ids
         .iter()
         .filter(|id| {
@@ -1710,6 +1744,7 @@ fn adopt_old_folder(dir: &Path, name: String, share_ids: &[String], ctx: &Contex
     for old_name in old_folders {
         if !dir.join(&name).exists() && fs::rename(dir.join(&old_name), dir.join(&name)).is_ok() {
             println!("[Nextcloud] {old_name} → {name}");
+            *changed = true;
             // Its sync state names the old folder: start over (the files compare equal)
             if let Some(state_dir) = share_state_dir() {
                 let _ = fs::remove_file(state_dir.join(format!("{old_name}.json")));
@@ -1851,6 +1886,7 @@ mod tests {
             stop: false,
             generation: 1,
             sharing: Sharing::default(),
+            sharee_seq: 0,
         };
         assert!(!shared.retired(1));
         // Stopped and started again while the pass of worker 1 was still running
@@ -2615,18 +2651,33 @@ mod tests {
         }
         let ids = ["test-41".to_string(), "test-42".to_string()];
 
+        let mut changed = false;
         // The open one keeps its old name for now
         let open = Context {
             open_notebook: Some("@share-test-42".into()),
             ..Context::default()
         };
-        let name = adopt_old_folder(dir.path(), "@share-test-700".into(), &ids, &open);
+        let name = adopt_old_folder(
+            dir.path(),
+            "@share-test-700".into(),
+            &ids,
+            &open,
+            &mut changed,
+        );
         assert_eq!(name, "@share-test-42");
+        assert!(!changed);
 
         // Closed: the first old folder becomes the new one
         let ctx = Context::default();
-        let name = adopt_old_folder(dir.path(), "@share-test-700".into(), &ids, &ctx);
+        let name = adopt_old_folder(
+            dir.path(),
+            "@share-test-700".into(),
+            &ids,
+            &ctx,
+            &mut changed,
+        );
         assert_eq!(name, "@share-test-700");
+        assert!(changed);
         assert!(dir.path().join("@share-test-700/manifest.json").exists());
         assert!(!dir.path().join("@share-test-41").exists());
 
@@ -2802,5 +2853,129 @@ mod tests {
         assert!(SyncState::load(&path, Path::new("/a"), "other")
             .files
             .is_empty());
+    }
+
+    #[test]
+    fn shared_and_own_passes_keep_separate_sync_bases() {
+        let mut own_server = FakeRemote::new();
+        let mut share_server = FakeRemote::new();
+
+        // Owner device pushes both notebooks to their servers
+        let mut owner = Device::new();
+        owner.write("own/page_1.json", &page_with(&[(1, 10.0), (2, 20.0)]));
+        owner.sync(&mut own_server);
+
+        let mut share_owner = Device::new();
+        share_owner.ctx.only = Some("@share-700".into());
+        share_owner.write(
+            "@share-700/page_1.json",
+            &page_with(&[(1, 10.0), (2, 20.0)]),
+        );
+        share_owner.sync(&mut share_server);
+
+        // Device B shares one local directory across its own pass (only = None)
+        // and an incoming share pass (only = Some("@share-700"))
+        let b_dir = tempfile::tempdir().unwrap();
+        let mut own_state = SyncState::default();
+        let own_ctx = Context::default();
+        let mut share_state = SyncState::default();
+        let share_ctx = Context {
+            only: Some("@share-700".into()),
+            ..Context::default()
+        };
+
+        run_pass(&mut own_server, b_dir.path(), &mut own_state, &own_ctx).unwrap();
+        run_pass(
+            &mut share_server,
+            b_dir.path(),
+            &mut share_state,
+            &share_ctx,
+        )
+        .unwrap();
+        // Running the own pass again must not wipe the share's .sync-base and vice versa
+        run_pass(&mut own_server, b_dir.path(), &mut own_state, &own_ctx).unwrap();
+
+        // Concurrent edits: owner adds stroke 3, B erases stroke 1 on BOTH notebooks
+        owner.write(
+            "own/page_1.json",
+            &page_with(&[(1, 10.0), (2, 20.0), (3, 30.0)]),
+        );
+        owner.sync(&mut own_server);
+        share_owner.write(
+            "@share-700/page_1.json",
+            &page_with(&[(1, 10.0), (2, 20.0), (3, 30.0)]),
+        );
+        share_owner.sync(&mut share_server);
+
+        fs::write(
+            b_dir.path().join("own/page_1.json"),
+            page_with(&[(2, 20.0)]),
+        )
+        .unwrap();
+        fs::write(
+            b_dir.path().join("@share-700/page_1.json"),
+            page_with(&[(2, 20.0)]),
+        )
+        .unwrap();
+
+        let own_report = run_pass(&mut own_server, b_dir.path(), &mut own_state, &own_ctx).unwrap();
+        let share_report = run_pass(
+            &mut share_server,
+            b_dir.path(),
+            &mut share_state,
+            &share_ctx,
+        )
+        .unwrap();
+        assert_eq!(own_report.merged, 1);
+        assert_eq!(share_report.merged, 1);
+
+        // Erasure of stroke 1 must stay erased in both notebooks (only true with 3-way base)
+        let own_merged =
+            heights(&fs::read_to_string(b_dir.path().join("own/page_1.json")).unwrap());
+        let share_merged =
+            heights(&fs::read_to_string(b_dir.path().join("@share-700/page_1.json")).unwrap());
+        assert_eq!(own_merged, vec![(2, 20.0), (3, 30.0)]);
+        assert_eq!(share_merged, vec![(2, 20.0), (3, 30.0)]);
+    }
+
+    #[test]
+    fn leaving_read_only_or_changed_share_does_not_redownload() {
+        let mut server = FakeRemote::new();
+        let mut owner = Device::new();
+        owner.ctx.only = Some("@share-700".into());
+        owner.write("@share-700/manifest.json", "{}");
+        owner.write("@share-700/page_1.json", &page_with(&[(1, 10.0)]));
+        owner.write("@share-700/page_2.json", &page_with(&[(1, 20.0)]));
+        owner.sync(&mut server);
+
+        // Read-only incoming share
+        let guest_dir = tempfile::tempdir().unwrap();
+        let mut guest_state = SyncState::default();
+        let ro_ctx = Context {
+            only: Some("@share-700".into()),
+            read_only: true,
+            ..Context::default()
+        };
+        run_pass(&mut server, guest_dir.path(), &mut guest_state, &ro_ctx).unwrap();
+        assert!(guest_dir.path().join("@share-700/page_1.json").exists());
+
+        // Deleting a single page locally in a read-only share must not delete it on server
+        fs::remove_file(guest_dir.path().join("@share-700/page_2.json")).unwrap();
+        run_pass(&mut server, guest_dir.path(), &mut guest_state, &ro_ctx).unwrap();
+        assert!(server.files.contains_key("@share-700/page_2.json"));
+
+        // Re-sync after restoring page_2, then leave the entire read-only share locally
+        // while the owner also changed page_1 on the server
+        owner.write(
+            "@share-700/page_1.json",
+            &page_with(&[(1, 10.0), (2, 30.0)]),
+        );
+        owner.sync(&mut server);
+        fs::remove_dir_all(guest_dir.path().join("@share-700")).unwrap();
+        let report = run_pass(&mut server, guest_dir.path(), &mut guest_state, &ro_ctx).unwrap();
+        assert_eq!(report.deleted_remote, 1);
+        assert!(report.downloaded.is_empty());
+        assert!(!guest_dir.path().join("@share-700").exists());
+        assert!(guest_state.files.is_empty());
     }
 }

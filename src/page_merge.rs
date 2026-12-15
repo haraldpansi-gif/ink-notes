@@ -22,7 +22,9 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use crate::storage::{PageData, SUPPORTED_FORMAT_VERSION};
+use crate::storage::{
+    PageData, COMMENTS_FORMAT_VERSION, CURRENT_FORMAT_VERSION, SUPPORTED_FORMAT_VERSION,
+};
 
 /// Lists of objects that are merged by id; every other field is merged as a whole.
 const LISTS: [&str; 2] = ["strokes", "comments"];
@@ -81,7 +83,28 @@ pub fn merge_page(base: Option<&[u8]>, ours: &[u8], theirs: &[u8]) -> Option<Vec
         let out = merge_objects(&b, &o, &t)?;
         if !out.is_empty() || list == "strokes" {
             map.insert(list.to_string(), Value::Array(out));
+        } else {
+            map.remove(list);
         }
+    }
+    let has_comments = map
+        .get("comments")
+        .and_then(Value::as_array)
+        .is_some_and(|c| !c.is_empty());
+    let ver = map
+        .get("format_version")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if has_comments && ver < u64::from(COMMENTS_FORMAT_VERSION) {
+        map.insert(
+            "format_version".to_string(),
+            Value::from(COMMENTS_FORMAT_VERSION),
+        );
+    } else if !has_comments && ver == u64::from(COMMENTS_FORMAT_VERSION) {
+        map.insert(
+            "format_version".to_string(),
+            Value::from(CURRENT_FORMAT_VERSION),
+        );
     }
     let data: PageData = serde_json::from_value(merged.clone()).ok()?;
     if data
@@ -364,6 +387,37 @@ mod tests {
         let merged = merge_page(Some(&base), &with(vec![]), &base).unwrap();
         let data: PageData = serde_json::from_slice(&merged).unwrap();
         assert!(data.comments.is_empty());
+        assert_eq!(data.format_version, CURRENT_FORMAT_VERSION);
+
+        // Ours removed the last comment (v9), theirs added a new one (v10) -> result must be v10
+        let merged = merge_page(
+            Some(&base),
+            &with(vec![]),
+            &with(vec![comment(7, "a", false), comment(9, "b", false)]),
+        )
+        .unwrap();
+        let data: PageData = serde_json::from_slice(&merged).unwrap();
+        assert_eq!(data.comments.len(), 1);
+        assert_eq!(data.comments[0].id, 9);
+        assert_eq!(data.format_version, COMMENTS_FORMAT_VERSION);
+
+        // Without common ancestor: ours v9, theirs v10 -> result must be v10
+        let merged = merge_page(None, &with(vec![]), &with(vec![comment(9, "b", false)])).unwrap();
+        let data: PageData = serde_json::from_slice(&merged).unwrap();
+        assert_eq!(data.comments.len(), 1);
+        assert_eq!(data.format_version, COMMENTS_FORMAT_VERSION);
+
+        // All comments removed across both sides -> format_version drops back to CURRENT_FORMAT_VERSION (9)
+        let base_two = with(vec![comment(7, "a", false), comment(9, "b", false)]);
+        let merged = merge_page(
+            Some(&base_two),
+            &with(vec![comment(9, "b", false)]),
+            &with(vec![comment(7, "a", false)]),
+        )
+        .unwrap();
+        let data: PageData = serde_json::from_slice(&merged).unwrap();
+        assert!(data.comments.is_empty());
+        assert_eq!(data.format_version, CURRENT_FORMAT_VERSION);
     }
 
     #[test]

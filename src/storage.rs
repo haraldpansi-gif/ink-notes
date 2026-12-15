@@ -1398,12 +1398,20 @@ pub struct OpenMarker {
 /// File name of the [`OpenMarker`] in the notebook folder.
 pub const OPEN_MARKER_FILE: &str = ".opened_by.json";
 
-/// Name of this device (host name).
+/// Name of this device (host name, or Android device name).
 pub fn device_name() -> String {
+    if let Ok(name) = std::env::var("INK_NOTES_DEVICE") {
+        let trimmed = name.trim().to_string();
+        if !trimmed.is_empty() {
+            return trimmed;
+        }
+    }
+    #[cfg(target_os = "android")]
+    if let Some(name) = crate::android_bridge::device_name() {
+        return name;
+    }
     let from_file = |path: &str| fs::read_to_string(path).ok();
-    std::env::var("INK_NOTES_DEVICE")
-        .ok()
-        .or_else(|| from_file("/proc/sys/kernel/hostname"))
+    from_file("/proc/sys/kernel/hostname")
         .or_else(|| from_file("/etc/hostname"))
         .or_else(|| std::env::var("COMPUTERNAME").ok())
         .or_else(|| std::env::var("HOSTNAME").ok())

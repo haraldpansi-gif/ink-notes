@@ -164,6 +164,13 @@ impl AppState {
         let shared = view.account.is_some()
             && (crate::cloud_sync::is_shared_folder(&self.manifest.id)
                 || view.sharing.outgoing.contains_key(&self.manifest.id));
+        let share_read_only = self
+            .ui_state
+            .available_notebooks
+            .iter()
+            .find(|n| n.id == self.manifest.id)
+            .is_some_and(|n| n.read_only);
+        let announce = shared && !share_read_only && !self.autosave.is_read_only();
         let name = view
             .sharing
             .display_name
@@ -172,7 +179,7 @@ impl AppState {
         let page_id = self.notebook.current_page().id;
         if self
             .presence
-            .update(&self.storage_dir, page_id, &name, shared)
+            .update(&self.storage_dir, page_id, &name, announce)
         {
             self.cloud.sync_soon();
         }
