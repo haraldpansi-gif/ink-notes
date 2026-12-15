@@ -84,6 +84,11 @@
   </branding>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.52.2" date="2026-12-15">
+      <description>
+        <p>Android &amp; collaboration fixes (#69): enabled Nextcloud network access, browser login and device name on Android; kept per-share sync bases separate so deletions survive merges; leaving read-only or updated shares no longer re-downloads them; preserved format version 10 when merging comments and debounced user search.</p>
+      </description>
+    </release>
     <release version="0.52.1" date="2026-12-09">
       <description>
         <p>Shared notebooks (#69): a notebook shared with you and with your group appears once instead of twice; notebooks no longer shared with you go into the trash once closed; the name of the others shows up right away.</p>
