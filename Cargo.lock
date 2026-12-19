@@ -1639,7 +1639,7 @@ dependencies = [
 
 [[package]]
 name = "ink-notes"
-version = "0.52.2"
+version = "0.52.3"
 dependencies = [
  "ab_glyph",
  "android_logger",

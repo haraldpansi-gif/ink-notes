@@ -84,6 +84,11 @@
   </branding>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.52.3" date="2026-12-19">
+      <description>
+        <p>The ruler can be turned with two fingers, and when zoomed in its rotate handle stays on screen (#70).</p>
+      </description>
+    </release>
     <release version="0.52.2" date="2026-12-15">
       <description>
         <p>Android &amp; collaboration fixes (#69): enabled Nextcloud network access, browser login and device name on Android; kept per-share sync bases separate so deletions survive merges; leaving read-only or updated shares no longer re-downloads them; preserved format version 10 when merging comments and debounced user search.</p>
