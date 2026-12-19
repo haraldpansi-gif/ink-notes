@@ -243,6 +243,10 @@ pub enum RulerDrag {
         grab_offset: glam::Vec2,
     },
     Rotate,
+    /// Turning and moving with two fingers (Issue #70); angle without snapping
+    Twist {
+        raw_angle: f32,
+    },
 }
 
 /// Aktiver Tab im ☰-Menü (hält das Popover kompakt und übersichtlich).
@@ -2284,6 +2288,95 @@ mod tests {
         // Ausblenden
         state.toggle_ruler();
         assert!(state.ruler.is_none());
+    }
+
+    #[test]
+    fn test_ruler_turns_with_two_fingers_and_keeps_its_handle_on_screen() {
+        let ctx = egui::Context::default();
+        let notebook = Notebook::new();
+        let updater = crate::updater::UpdaterController::new();
+        let mut state = UiState::new();
+        // Zoomed in: 1 page unit = 2 points, the ruler's right end is far off screen
+        let view = PageView {
+            origin: egui::pos2(-1200.0, -1200.0),
+            scale: 2.0,
+        };
+        state.page_view = Some(view);
+        state.ruler = Some(Ruler::new(glam::Vec2::new(1000.0, 1000.0)));
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
+
+        let frame = |state: &mut UiState, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            ctx.begin_pass(input);
+            let _ = render_ui(&ctx, state, &notebook, AutosaveStatus::Saved, &updater);
+            ctx.end_pass().textures_delta.clear();
+        };
+        let touch = |id: u64, pos: egui::Pos2, phase: egui::TouchPhase| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(id),
+            phase,
+            pos,
+            force: None,
+        };
+        let press = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+
+        // The handle comes onto the screen and can be grabbed there
+        frame(&mut state, vec![]);
+        let ruler = state.ruler.unwrap();
+        let handle = view.to_screen(ruler.handle_center());
+        assert!(screen.shrink(10.0).contains(handle), "{handle:?}");
+        assert!(ruler.handle_along < crate::ruler::HANDLE_ALONG);
+
+        // One finger on the ruler, a second one next to it, then turn them by 90°
+        let a = view.to_screen(glam::Vec2::new(1000.0, 1000.0));
+        let b = a + egui::vec2(200.0, 0.0);
+        frame(
+            &mut state,
+            vec![
+                egui::Event::PointerMoved(a),
+                press(a, true),
+                touch(1, a, egui::TouchPhase::Start),
+            ],
+        );
+        frame(&mut state, vec![touch(2, b, egui::TouchPhase::Start)]);
+        let mid = a + egui::vec2(100.0, 0.0);
+        for step in 1..=9 {
+            let turn = (step as f32 * 10.0).to_radians();
+            let arm = egui::vec2(turn.cos(), turn.sin()) * 100.0;
+            frame(
+                &mut state,
+                vec![
+                    egui::Event::PointerMoved(mid - arm),
+                    touch(1, mid - arm, egui::TouchPhase::Move),
+                    touch(2, mid + arm, egui::TouchPhase::Move),
+                ],
+            );
+        }
+        assert!(matches!(state.ruler_drag, Some(RulerDrag::Twist { .. })));
+        let turned = state.ruler.unwrap();
+        assert_eq!(turned.display_degrees(), 90);
+        // It turned around the middle between the fingers
+        let pivot = view.to_page(mid);
+        assert!((turned.center - (pivot + glam::Vec2::new(0.0, -50.0))).length() < 1.0);
+
+        frame(
+            &mut state,
+            vec![
+                press(mid, false),
+                touch(1, mid, egui::TouchPhase::End),
+                touch(2, mid, egui::TouchPhase::End),
+            ],
+        );
+        assert!(state.ruler_drag.is_none());
     }
 
     #[test]

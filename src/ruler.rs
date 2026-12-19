@@ -27,7 +27,13 @@ pub struct Ruler {
     pub center: Vec2,
     /// Drehwinkel der Längsachse in Bogenmaß (0 = waagerecht)
     pub angle: f32,
+    /// Where the rotate handle sits, along the axis from the center: near the right end,
+    /// unless that end is off screen (Issue #70)
+    pub handle_along: f32,
 }
+
+/// Usual place of the rotate handle, near the right end.
+pub const HANDLE_ALONG: f32 = RULER_LENGTH / 2.0 - HANDLE_RADIUS * 1.6;
 
 /// Was an einer Stelle des Lineals liegt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +60,11 @@ impl EdgeLock {
 
 impl Ruler {
     pub fn new(center: Vec2) -> Self {
-        Self { center, angle: 0.0 }
+        Self {
+            center,
+            angle: 0.0,
+            handle_along: HANDLE_ALONG,
+        }
     }
 
     /// Einheitsvektor entlang der Längsachse.
@@ -87,7 +97,39 @@ impl Ruler {
 
     /// Mittelpunkt des Dreh-Griffs (nahe dem rechten Ende).
     pub fn handle_center(&self) -> Vec2 {
-        self.center + self.axis() * (RULER_LENGTH / 2.0 - HANDLE_RADIUS * 1.6)
+        self.center + self.axis() * self.handle_along
+    }
+
+    /// Moves the rotate handle onto the part of the ruler inside `min`..`max` (the visible
+    /// area in page units), at least `margin` from its edges, as close to its usual place
+    /// near the right end as possible: zoomed in, that end is often off screen (Issue #70).
+    pub fn place_handle(&mut self, min: Vec2, max: Vec2, margin: f32) {
+        let (min, max) = (min + Vec2::splat(margin), max - Vec2::splat(margin));
+        // Part of the axis (from the center) inside the area
+        let (mut lo, mut hi) = (-RULER_LENGTH / 2.0 + HANDLE_RADIUS, HANDLE_ALONG);
+        let axis = self.axis();
+        for (pos, dir, from, to) in [
+            (self.center.x, axis.x, min.x, max.x),
+            (self.center.y, axis.y, min.y, max.y),
+        ] {
+            if dir.abs() < 1e-6 {
+                if pos < from || pos > to {
+                    lo = f32::INFINITY;
+                }
+                continue;
+            }
+            let (a, b) = ((from - pos) / dir, (to - pos) / dir);
+            lo = lo.max(a.min(b));
+            hi = hi.min(a.max(b));
+        }
+        self.handle_along = if lo <= hi { hi } else { HANDLE_ALONG };
+    }
+
+    /// Turns and moves the ruler with two fingers (Issue #70): `raw_angle` is the angle
+    /// without snapping, the center turns by `delta` around `pivot` and moves by `shift`.
+    pub fn twist(&mut self, raw_angle: f32, delta: f32, pivot: Vec2, shift: Vec2) {
+        self.center = pivot + Vec2::from_angle(delta).rotate(self.center - pivot) + shift;
+        self.angle = snap_angle(raw_angle);
     }
 
     /// Was liegt an `p`? Die Streifen entlang der Kanten gehören nicht dazu: dort beginnen
@@ -235,5 +277,47 @@ mod tests {
         ruler.rotate_toward(Vec2::from_angle(-150.0f32.to_radians()) * 100.0);
         assert_eq!(ruler.display_degrees(), 30);
         assert_eq!(snap_angle(1.0f32.to_radians()), 0.0);
+    }
+
+    #[test]
+    fn test_handle_stays_on_screen_when_zoomed_in() {
+        let mut ruler = Ruler::new(Vec2::new(1000.0, 1000.0));
+        // Whole ruler visible: the handle stays near the right end
+        ruler.place_handle(Vec2::ZERO, Vec2::splat(5000.0), 50.0);
+        assert_eq!(ruler.handle_along, HANDLE_ALONG);
+        // Zoomed in on its left half: the handle comes to the right edge of the screen
+        ruler.place_handle(Vec2::new(0.0, 800.0), Vec2::new(1200.0, 1200.0), 50.0);
+        assert!((ruler.handle_center().x - 1150.0).abs() < 0.01);
+        assert_eq!(
+            ruler.hit(ruler.handle_center()),
+            Some(RulerHit::RotateHandle)
+        );
+        // Turned by 90°: the axis runs downwards, the screen ends at y = 1300
+        ruler.angle = 90f32.to_radians();
+        ruler.place_handle(Vec2::new(500.0, 0.0), Vec2::new(1500.0, 1300.0), 50.0);
+        assert!((ruler.handle_center().y - 1250.0).abs() < 0.01);
+        // Ruler off screen: back to its usual place
+        ruler.place_handle(Vec2::new(3000.0, 3000.0), Vec2::new(4000.0, 4000.0), 50.0);
+        assert_eq!(ruler.handle_along, HANDLE_ALONG);
+    }
+
+    #[test]
+    fn test_two_fingers_turn_the_ruler() {
+        let mut ruler = Ruler::new(Vec2::new(1000.0, 1000.0));
+        // Fingers around (1200, 1000): a quarter turn moves the center below the pivot
+        ruler.twist(
+            90f32.to_radians(),
+            90f32.to_radians(),
+            Vec2::new(1200.0, 1000.0),
+            Vec2::ZERO,
+        );
+        assert!(close(ruler.center, Vec2::new(1200.0, 800.0)));
+        assert_eq!(ruler.display_degrees(), 90);
+        // Small turns don't stick to a snapped angle, they snap only near 15° steps
+        ruler.twist(37f32.to_radians(), 0.0, ruler.center, Vec2::new(10.0, 0.0));
+        assert_eq!(ruler.display_degrees(), 37);
+        assert!(close(ruler.center, Vec2::new(1210.0, 800.0)));
+        ruler.twist(44f32.to_radians(), 0.0, ruler.center, Vec2::ZERO);
+        assert_eq!(ruler.display_degrees(), 45);
     }
 }

@@ -780,13 +780,42 @@ pub(super) fn ruler_overlay(ctx: &egui::Context, state: &mut UiState) {
             };
         }
     }
+    // A second finger while the ruler is held turns it around the middle between the
+    // fingers, also when zoomed in and the handle is far away (Issue #70)
+    let multi = ctx.input(|i| i.multi_touch());
+    if let (Some(drag), Some(multi), true) = (state.ruler_drag, multi, down) {
+        let raw_angle = match drag {
+            RulerDrag::Move { .. } => Some(ruler.angle),
+            RulerDrag::Twist { raw_angle } => Some(raw_angle),
+            RulerDrag::Rotate => None,
+        };
+        if let Some(raw_angle) = raw_angle {
+            let raw_angle = raw_angle + multi.rotation_delta;
+            let pivot = view.to_page(multi.center_pos);
+            let shift = pivot - view.to_page(multi.center_pos - multi.translation_delta);
+            ruler.twist(raw_angle, multi.rotation_delta, pivot, shift);
+            state.ruler_drag = Some(RulerDrag::Twist { raw_angle });
+        }
+    }
     match (state.ruler_drag, down, pos) {
+        // Two fingers turn it (above); one finger left keeps it where it is
+        (Some(RulerDrag::Twist { .. }), true, _) => {}
         (Some(RulerDrag::Move { grab_offset }), true, Some(pos)) => {
             ruler.center = view.to_page(pos) + grab_offset;
         }
         (Some(RulerDrag::Rotate), true, Some(pos)) => ruler.rotate_toward(view.to_page(pos)),
         (_, false, _) => state.ruler_drag = None,
         _ => {}
+    }
+    // Keep the rotate handle on screen (Issue #70), but not while it's being dragged
+    if state.ruler_drag != Some(RulerDrag::Rotate) {
+        let screen = ctx.viewport_rect();
+        let margin = (crate::ruler::HANDLE_RADIUS * view.scale).max(10.0) + 16.0;
+        ruler.place_handle(
+            view.to_page(screen.min),
+            view.to_page(screen.max),
+            margin / view.scale.max(1e-6),
+        );
     }
     state.ruler = Some(ruler);
 
